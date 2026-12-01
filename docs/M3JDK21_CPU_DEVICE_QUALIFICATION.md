@@ -1,0 +1,133 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# M3JDK21 parallel CPU device qualification
+
+Status: **qualification plan; no parallel CPU-device result claimed.**
+
+This plan defines the first executable milestone for using the TornadoVM fork as the M3JDK21 parallel API foundation. It deliberately distinguishes serial host execution from actual parallel CPU-device execution.
+
+## 1. Three execution paths that must never be conflated
+
+| Path | Meaning | Current status |
+|---|---|---|
+| Ordinary Java oracle | The application's original sequential algorithm | Must be implemented independently for each workload |
+| `TaskGraph.host(String)` | API-only task execution on the calling thread, no runtime or driver | Implemented and merged in PR #31; not parallel |
+| TornadoVM OpenCL CPU device | Kernel execution through the existing OpenCL driver/provider on a real multi-core CPU device | Existing backend; this workload/platform qualification is outstanding |
+
+GPU execution is an additional independently qualified path. A future M3-owned native CPU bulk provider is also a separate path, not an alias for `TaskGraph.host()`.
+
+**Architecture rule:** do not add a duplicate ForkJoin/worker-pool backend merely because the API-only host path is serial. First measure and qualify the existing OpenCL CPU device. Consider an M3-native provider only after documenting a concrete gap (unavailable ICD, unsupported target, unacceptable setup/transfer cost, or a required JDK-native contract that TornadoVM cannot provide).
+
+## 2. Repository baseline and ownership
+
+- TornadoVM fork: `hsoliwal/synexia-tornadovm`; current API line is 8.1.0.
+- Host API implementation: [PR #31](https://github.com/hsoliwal/synexia-tornadovm/pull/31).
+- This qualification contract: [PR #37](https://github.com/hsoliwal/synexia-tornadovm/pull/37).
+- API module: `tornado-api`; OpenCL backend module: `tornado-drivers/opencl`; runtime module: `tornado-runtime`.
+- Existing component map: [COMPONENT_GUIDE.md](COMPONENT_GUIDE.md); source/package/module coverage: [COMPONENT_INVENTORY.md](COMPONENT_INVENTORY.md); lifecycle review: [HOST_DEVICE_LIFECYCLE.md](HOST_DEVICE_LIFECYCLE.md).
+- Experimental M3 provider work exists under `m3/cpu-gpu` and `m3/jdk-bulk-provider`. Review it as donor/experiment material; do not silently conflate its interpreter/provider contract with TornadoVM's backend.
+- Synexia owns recipes, source seals, fixtures and transformation evidence. The TornadoVM fork owns its API/runtime/backend. M3JDK21 owns the receiving product and its product-level tests.
+
+Pin exact API, runtime, compiler, driver and device versions together. The historical M3JDK21 optional runtime lane at Tornado 7.2.0 is not an acceptable implicit runtime for the fork's 8.1 API. Do not build or qualify mismatched API/runtime pairs.
+
+## 3. First workload: primitive-array range transform
+
+Start with a simple deterministic integer transform over primitive arrays. Choose a domain whose normal test values cannot overflow; separately test the specified overflow semantics. Keep the ordinary Java oracle independent from Tornado task graph code.
+
+Run exactly the same fixtures through:
+1. ordinary Java loop;
+2. `TaskGraph.host()` as the serial task-graph control;
+3. a real TornadoVM OpenCL CPU device;
+4. optionally, a GPU backend after CPU-device correctness passes.
+
+The test must establish genuine device execution, not merely successful graph construction. Record selected backend, OpenCL platform/device, driver and compiler information in the test receipt. If no CPU OpenCL device is discovered, mark that platform `NOT_AVAILABLE`; never substitute serial host execution and report parallel CPU success.
+
+### Frozen contract checklist
+
+- Empty, singleton, odd-sized, boundary-sized and large arrays.
+- Non-aliasing form: inputs unchanged, every output index written exactly once.
+- Aliasing: either reject it before execution or specify and test a safe in-place contract. Do not leave it accidental.
+- Deterministic index coverage: no gaps, duplicate writes or out-of-bounds partitions.
+- Repeated plan execution; host mutation between runs; explicit upload/download behavior.
+- Result visibility only after the documented transfer/synchronization boundary.
+- Integer overflow semantics, including boundary values.
+- Task failure, cancellation and interruption semantics actually supported by the selected API/runtime.
+- Plan close and native resource lifecycle.
+- Separate execution plans and concurrent use; do not assume shared-plan thread safety without evidence.
+
+Do not add reductions to the first leaf. A later reduction leaf must specify reduction order/tree, overflow and floating-point reproducibility separately.
+
+## 4. Device discovery and platform evidence
+
+A machine is qualified only when the actual OpenCL ICD and CPU device are identified. Record:
+
+- OS and architecture;
+- OpenCL ICD vendor and version;
+- platform name/version;
+- CPU device name/vendor/version;
+- driver/runtime version;
+- Tornado API/runtime/compiler version;
+- compiler flags and relevant environment variables;
+- selected device identity from the running application;
+- exact commands, test logs and result checksums.
+
+Qualify Linux and Windows independently. Do not infer Windows support from Linux results, or a CPU OpenCL device from the presence of a GPU driver or OpenCL headers. CUDA, GPU OpenCL and Metal are independent backend gates.
+
+## 5. Performance gate
+
+Only benchmark after correctness passes. Report:
+- cold graph/plan creation and kernel compilation;
+- warm repeated execution;
+- host-to-device transfer;
+- device-to-host transfer;
+- synchronization;
+- allocation and retained memory;
+- total end-to-end latency.
+
+Compare optimized ordinary Java and TornadoVM CPU device on the same machine, JDK, input and warm-up protocol. Report crossover sizes and repeated-execution amortization. Do not report kernel-only speedup as application speedup. Do not promote a device listing or a POM profile as performance evidence.
+
+## 6. API and compatibility constraints
+
+- Preserve TornadoVM's existing `TaskGraph`, `ImmutableTaskGraph`, `TornadoExecutionPlan`, transfer and provider contracts.
+- Keep `TaskGraph.host()` semantics explicit: synchronous, caller-thread execution; `@Parallel` does not create host workers there.
+- No silent fallback after partial execution or externally visible side effects.
+- No automatic offload of arbitrary Streams, collectors, Strings, object graphs, JNI pointers or unverified callbacks.
+- Do not introduce a new public M3 API before the leaf contract and receiver ownership are reviewed.
+- Preserve exported JPMS packages and public/protected signatures; record API diff and compatibility results.
+- Do not introduce a runtime dependency from `java.base` or HotSpot to the standalone TornadoVM fork.
+
+## 7. Recipe-first intake and evidence
+
+Any source change generated for this work must have:
+- a canonical Synexia recipe and exact preimage/postimage seals;
+- deterministic replay and idempotent second application;
+- refusal on missing or drifted preimages;
+- donor copyright/license attribution;
+- focused compilation, lint, unit and integration tests;
+- a separate M3JDK21 receiving change and receiving-side acceptance.
+
+The receiving sequence remains subject to M3JDK21's own prerequisites; this plan does not authorize bypassing the String → arrays → collections → AST/compiler receiver order.
+
+## 8. Acceptance matrix
+
+| Gate | Required evidence | Status |
+|---|---|---|
+| API-only host control | Existing API-only acceptance tests, no runtime/driver loaded | Implemented in PR #31 |
+| Java oracle | Independent implementation and full edge-case suite | Outstanding per workload |
+| OpenCL CPU discovery | Real ICD/platform/CPU device identity on target OS | Outstanding |
+| OpenCL CPU correctness | Same fixture outputs as oracle, plus transfer/alias/lifecycle tests | Outstanding |
+| Windows CPU device | Independent Windows device and test receipt | Outstanding |
+| Linux CPU device | Independent Linux device and test receipt | Outstanding |
+| GPU backend | Separate device/kernel correctness and runtime evidence | Outstanding |
+| Performance | Cold/warm and transfer-inclusive benchmark | Outstanding |
+| Synexia recipe proof | Replay, refusal, fixed point and source custody | Required for generated changes |
+| M3JDK21 receiver | Product build, tests, API/JPMS checks and receiver-order approval | Outstanding |
+
+A gate is PASS only with its own evidence. Use FAIL for an attempted test that failed and NOT_AVAILABLE when the required platform/device is absent. Never convert a skipped or unavailable backend into a pass.
+
+## 9. Explicit non-goals
+
+- No claim that API-only host execution is parallel.
+- No new worker-pool backend without measured justification.
+- No arbitrary Java object graph or Stream offload.
+- No implicit device fallback or unreported CPU emulation.
+- No accelerator parity, speedup, cross-platform or JDK release claim without the corresponding evidence.

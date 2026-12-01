@@ -3,7 +3,7 @@
 
 Status: **dedicated primitive-array workload qualification plan; existing bounded OpenCL CPU execution is separately evidenced.** No new device execution or multicore speedup is claimed by this plan.
 
-This plan defines the first executable milestone for using the TornadoVM fork as the M3JDK21 parallel API foundation. It deliberately distinguishes serial host execution from actual parallel CPU-device execution.
+This plan defines the next dedicated workload milestone for M3JDK21's TornadoVM optional image. It gives separate acceptance criteria for serial host execution and OpenCL CPU device execution.
 
 ## 1. Three execution paths that must never be conflated
 
@@ -29,7 +29,7 @@ See the [receiving evidence in the integration contract](M3JDK_PARALLEL_API_CONT
 - API module: `tornado-api`; OpenCL backend module: `tornado-drivers/opencl`; runtime module: `tornado-runtime`.
 - Existing component map: [COMPONENT_GUIDE.md](COMPONENT_GUIDE.md); source/package/module coverage: [COMPONENT_INVENTORY.md](COMPONENT_INVENTORY.md); lifecycle review: [HOST_DEVICE_LIFECYCLE.md](HOST_DEVICE_LIFECYCLE.md).
 - TornadoVM's [8.1 programming guide](https://tornadovm.readthedocs.io/en/latest/programming.html) documents device selection and execution-plan use; its [FAQ](https://tornadovm.readthedocs.io/en/latest/faq.html) explicitly states that a GPU is not required and that multi-core CPU execution requires a compatible driver/runtime. The docs' current version may move independently of this fork's 8.1.0 API, so use them as conceptual guidance and validate every API against the pinned fork source.
-- Experimental M3 provider work exists under `m3/cpu-gpu` and `m3/jdk-bulk-provider`. Review it as donor/experiment material; do not silently conflate its interpreter/provider contract with TornadoVM's backend.
+- The TornadoVM fork owns the experimental [`m3/cpu-gpu`](../m3/cpu-gpu/pom.xml) and [`m3/jdk-bulk-provider`](../m3/jdk-bulk-provider/pom.xml) trees. The M3JDK21 receiver owns its native implementation under [`src/jdk.m3.tornado`](https://github.com/hsoliwal/M3jdk21/tree/ba639bf560aeed2096bad28146d86bbcd2f2ee57/src/jdk.m3.tornado). Review it as donor/experiment material; do not silently conflate its interpreter/provider contract with TornadoVM's backend.
 - The existing `m3/cpu-gpu` RV32IM experiment is a different workload: it runs many independent virtual CPU cores as GPU work-items. Its POM pins `tornado-api` `6.1.0-jdk21`, not this fork's `8.1.0`; it is not evidence that the 8.1 fork's CPU-device path is qualified. Its `m3/jdk-bulk-provider` sibling also uses a JDK patch-module interface (`jdk.internal.vm.parallel`). Treat both as separate donor experiments and require an explicit API/runtime migration proof before reuse.
 
 - Synexia owns recipes, source seals, fixtures and transformation evidence. The TornadoVM fork owns its API/runtime/backend. M3JDK21 owns the receiving product and its product-level tests.

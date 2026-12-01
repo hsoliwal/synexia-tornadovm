@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # M3JDK21 parallel CPU device qualification
 
-Status: **qualification plan; no parallel CPU-device result claimed.**
+Status: **dedicated primitive-array workload qualification plan; existing bounded OpenCL CPU execution is separately evidenced.** No new device execution or multicore speedup is claimed by this plan.
 
 This plan defines the first executable milestone for using the TornadoVM fork as the M3JDK21 parallel API foundation. It deliberately distinguishes serial host execution from actual parallel CPU-device execution.
 
@@ -11,11 +11,15 @@ This plan defines the first executable milestone for using the TornadoVM fork as
 |---|---|---|
 | Ordinary Java oracle | The application's original sequential algorithm | Must be implemented independently for each workload |
 | `TaskGraph.host(String)` | API-only task execution on the calling thread, no runtime or driver | Implemented and merged in PR #31; not parallel |
-| TornadoVM OpenCL CPU device | Kernel execution through the existing OpenCL driver/provider on a real multi-core CPU device | Existing backend; this workload/platform qualification is outstanding |
+| TornadoVM OpenCL CPU device | Kernel execution through the existing OpenCL driver/provider on a real CPU device | Existing backend and bounded M3JDK21 native CPU qualification; this workload/platform qualification is outstanding |
 
 GPU execution is an additional independently qualified path. A future M3-owned native CPU bulk provider is also a separate path, not an alias for `TaskGraph.host()`.
 
 **Architecture rule:** do not add a duplicate ForkJoin/worker-pool backend merely because the API-only host path is serial. First measure and qualify the existing OpenCL CPU device. Consider an M3-native provider only after documenting a concrete gap (unavailable ICD, unsupported target, unacceptable setup/transfer cost, or a required JDK-native contract that TornadoVM cannot provide).
+
+### Previously executed receiver qualification (readback 2026-12-01)
+
+See the [receiving evidence in the integration contract](M3JDK_PARALLEL_API_CONTRACT.md#m3jdk21-receiving-evidence-observed-2026-12-01) and [canonical native acceptance record](https://github.com/hsoliwal/com.synexia/blob/6af28078b446ae9ad5b9ee15d8f38d9bda7f57f1/synexia-openrewrite-recipes/crates/m3-tornado-product-source-20261129/revisions/20261129-native-cpu/qualification/tornado/TORNADO-ACCEPTANCE.json). The already merged M3JDK21 optional-image qualification executed the same 3,332 original checks in three linked-image configurations on a real Linux OpenCL CPU device. The supported PoCL fallback exposed one compute unit, not proof of multicore scaling. The dedicated primitive-array workload and its independent Java oracle below still require their own tests, and Windows and physical accelerator execution remain unqualified.
 
 ## 2. Repository baseline and ownership
 
@@ -116,14 +120,14 @@ The receiving sequence remains subject to M3JDK21's own prerequisites; this plan
 |---|---|---|
 | API-only host control | Existing API-only acceptance tests, no runtime/driver loaded | Implemented in PR #31 |
 | Java oracle | Independent implementation and full edge-case suite | Outstanding per workload |
-| OpenCL CPU discovery | Real ICD/platform/CPU device identity on target OS | Outstanding |
-| OpenCL CPU correctness | Same fixture outputs as oracle, plus transfer/alias/lifecycle tests | Outstanding |
+| OpenCL CPU discovery | Real ICD/platform/CPU device identity on target OS | Prior Linux linked-image evidence exists; dedicated leaf/platform gate outstanding |
+| OpenCL CPU correctness | Same fixture outputs as oracle, plus transfer/alias/lifecycle tests | Prior bounded receiver passed; dedicated leaf outstanding |
 | Windows CPU device | Independent Windows device and test receipt | Outstanding |
-| Linux CPU device | Independent Linux device and test receipt | Outstanding |
+| Linux CPU device | Independent Linux device and test receipt | Prior linked-image qualification passed; dedicated leaf outstanding |
 | GPU backend | Separate device/kernel correctness and runtime evidence | Outstanding |
 | Performance | Cold/warm and transfer-inclusive benchmark | Outstanding |
 | Synexia recipe proof | Replay, refusal, fixed point and source custody | Required for generated changes |
-| M3JDK21 receiver | Product build, tests, API/JPMS checks and receiver-order approval | Outstanding |
+| M3JDK21 receiver | Product build, tests, API/JPMS checks and receiver-order approval | Bounded optional-image receiver merged; further leaf and release gates outstanding |
 
 A gate is PASS only with its own evidence. Use FAIL for an attempted test that failed and NOT_AVAILABLE when the required platform/device is absent. Never convert a skipped or unavailable backend into a pass.
 

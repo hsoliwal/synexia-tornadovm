@@ -90,6 +90,7 @@ Add an optional GPU adapter only after the CPU-device leaf's API, memory behavio
 - [TornadoVM programming model](https://tornadovm.readthedocs.io/en/latest/programming.html)
 - [TornadoVM introduction and CPU device support](https://tornadovm.readthedocs.io/en/latest/introduction.html)
 - [Build and test commands](../BUILD_AND_RUN.md)
+- [M3JDK21 CPU device qualification plan](M3JDK21_CPU_DEVICE_QUALIFICATION.md)
 - [M3JDK21 receiving instructions](https://github.com/hsoliwal/M3jdk21/blob/master/AGENTS.md)
 - [M3JDK21 porting invariant](https://github.com/hsoliwal/M3jdk21/blob/master/m3/docs/m3jdk21-porting-invariant.md)
 

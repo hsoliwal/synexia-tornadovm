@@ -24,6 +24,7 @@ GPU execution is an additional independently qualified path. A future M3-owned n
 - This qualification contract: [PR #37](https://github.com/hsoliwal/synexia-tornadovm/pull/37).
 - API module: `tornado-api`; OpenCL backend module: `tornado-drivers/opencl`; runtime module: `tornado-runtime`.
 - Existing component map: [COMPONENT_GUIDE.md](COMPONENT_GUIDE.md); source/package/module coverage: [COMPONENT_INVENTORY.md](COMPONENT_INVENTORY.md); lifecycle review: [HOST_DEVICE_LIFECYCLE.md](HOST_DEVICE_LIFECYCLE.md).
+- TornadoVM's [8.1 programming guide](https://tornadovm.readthedocs.io/en/latest/programming.html) documents device selection and execution-plan use; its [FAQ](https://tornadovm.readthedocs.io/en/latest/faq.html) explicitly states that a GPU is not required and that multi-core CPU execution requires a compatible driver/runtime. The docs' current version may move independently of this fork's 8.1.0 API, so use them as conceptual guidance and validate every API against the pinned fork source.
 - Experimental M3 provider work exists under `m3/cpu-gpu` and `m3/jdk-bulk-provider`. Review it as donor/experiment material; do not silently conflate its interpreter/provider contract with TornadoVM's backend.
 - Synexia owns recipes, source seals, fixtures and transformation evidence. The TornadoVM fork owns its API/runtime/backend. M3JDK21 owns the receiving product and its product-level tests.
 

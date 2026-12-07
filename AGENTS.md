@@ -28,6 +28,18 @@ M3Scale is the scaffolding protocol for Machine-Oriented Programming. FLLDCIM is
 Policy ID `SYNEXIA-MOP-SDK-CORE-INVARIANTS-1`. Canonical clause SHA-256 `9e649643fd9672b47f0536c4df4394f7bf4b25cce39c4513ae2f439527e80a73` at Synexia revision `43223a4d8673a6c9325de94c28685ee19d27f562`. This local instruction records adoption. Verification of a particular transformation requires its own evidence.
 <!-- m3scale-mop-lock:end -->
 
+
+## Owner directive — MOP / M3Scale scaffolding lock (2026-12-06)
+<!-- MOP-SCAFFOLDING-LOCK-20261206 -->
+
+M3Scale is the scaffolding protocol for Machine-Oriented Programming; FLLDCIM is its fractal traversal and verified convergence mechanism. Code becomes protocol. The following immutable owner-approved companion is mandatory for engineering tasks in this repository, subordinate to locked M3Scale and existing stricter product, rights, history and admission constraints:
+
+- [Pinned doctrine](https://github.com/hsoliwal/com.synexia/blob/7b62589b93a4c7783b67a01ddb3a19ad6c56493d/docs/M3-SCALE/invariants/mop-scaffolding-20261206/DOCTRINE.md) — Git blob `29a6d2520622edd4f0f83b0e9a0af0f1419bfab8`.
+- [All 15 pinned laws](https://github.com/hsoliwal/com.synexia/blob/7b62589b93a4c7783b67a01ddb3a19ad6c56493d/docs/M3-SCALE/invariants/mop-scaffolding-20261206/LAWS.tsv) — Git blob `1f76e58e8df9a110dec37f6c94cb0b030622721e`.
+- Central authority commit: `7b62589b93a4c7783b67a01ddb3a19ad6c56493d`; [central adoption PR](https://github.com/hsoliwal/com.synexia/pull/20475).
+
+Inventory and freeze contracts; atomize cohesive behavioral leaves; compose upstream operations; prepare independent sealed-file candidates in bounded parallelism; index raw SHA-256, structural hash, normalized logic hash and SimHash separately; patternize, annotate and document; verify diff -> lint -> compile -> configured tests -> required runtime; consolidate dependency-closed proof upward and promote serially. Unresolved effects or contracts widen the scope; similarity is not equivalence. Recipe ownership, clean-output boundaries, FOSS/license provenance, proposal-first dedup and all prior gates remain unchanged. Model output is candidate-only. Version changes require explicit owner approval and independent executed evidence. This pointer is not a source transformation, executed behavioral proof, or administrative branch-protection change.
+
 ## Priority 0 — M3Scale / Machine-Oriented Programming code-entry invariant (owner-locked 2026-12-06)
 
 Every change that enters this repository follows owner invariant **SYNEXIA-OWNER-LOCK-M3SCALE-MOP-1**, kept in the private Synexia convergence workspace. M3Scale is the scaffolding protocol for Machine-Oriented Programming, and FLLDCIM is how the machine moves through it.

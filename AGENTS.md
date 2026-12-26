@@ -110,3 +110,9 @@ LDD is mandatory for new development, repair, atomization and patternization, in
 
 This invariant governs implementation and documentation; it does not supersede stricter safety, privacy, licensing, repository-specific constraints or required approval gates.
 <!-- END SYNEXIA-LDD-INVARIANT-1 -->
+
+
+<!-- M3-DCD-LDD-1:2026-12-26 -->
+## M3-DCD-LDD-1 donor-first, debug/log-driven development (all modules)
+For bugs, docs, enhancements, proposals, requirements, refactoring, tests and process changes: search and reconcile pinned existing implementations, donor forks, Maven artifacts, APIs, licenses and regression oracles first. Prefer reuse -> composition -> bridge -> adaptation -> fork -> new implementation only for typed gaps. Preserve contracts, licenses, provenance and stricter nested AGENTS rules. M3/MOP, FAQDD, SYNEXIA-LDD, deterministic CPU knowledge compilation, Luhn/Sumy navigation, optional bounded untrusted CpuLLM residuals; Maven-first and established-HTTP OpenAPI-first. Drill down Project->Module->Package->Class->Method->imports/callers/callees. Scaffold typed WHAT/HOW/WHY/IN/OUT/EFFECTS/COST/EXAMPLES stubs; log correlation IDs, span/parent, revision, contract hash, redacted input shape, branch, outcome, elapsed time and next independent gate. Reproduce bugs with minimal safe debugging statements and good/bad trace comparison to identify the earliest violated contract; logs are evidence, never proof. Run independent diff/lint/compile/test/runtime/security/license/privacy gates bottom-up; NOT_RUN and missing logs are never PASS. Independently qualify process improvements, record SHA-256 receipts and deposit permitted artifacts to GitHub and Drive. No archives; no secrets in logs. This additive policy does not certify execution.
+<!-- /M3-DCD-LDD-1:2026-12-26 -->

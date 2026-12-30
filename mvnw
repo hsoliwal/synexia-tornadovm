@@ -127,7 +127,12 @@ scriptDir="$(dirname "$0")"
 scriptName="$(basename "$0")"
 
 # parse distributionUrl and optional distributionSha256Sum, requires .mvn/wrapper/maven-wrapper.properties
-while IFS="=" read -r key value || [ -n "${key-}${value-}" ]; do
+while IFS= read -r line || [ -n "${line-}" ]; do
+  key=${line%%=*}
+  case "$line" in
+  *=*) value=${line#*=} ;;
+  *) value= ;;
+  esac
   # Accept padding around '=' without joining distinct words in a key.
   key=${key#"${key%%[![:blank:]]*}"}
   key=${key%"${key##*[![:blank:]]}"}

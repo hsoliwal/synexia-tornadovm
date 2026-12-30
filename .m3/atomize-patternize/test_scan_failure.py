@@ -267,7 +267,7 @@ class ScanFailure(unittest.TestCase):
         result = self.invoke("run.sh")
         self.assertEqual("invoked\n", calls.read_text())
         self.assertEqual(expected, (self.target / "source-files.tsv").read_bytes())
-        self.assertFalse(list(self.target.glob("source-recheck.*")))
+        self.assertFalse(list(self.target.glob("postflight.*")))
         return result
 
     def test_reactor_rejects_same_size_source_edit(self):
@@ -308,6 +308,80 @@ class ScanFailure(unittest.TestCase):
         result = self.during_analysis("mkdir target\ntouch target/Generated.java docs.txt")
         self.assertEqual(0, result.returncode)
         self.assert_status("PASS")
+
+    def run_with_change(self, command, *, reactor=True):
+        """Change a temporary repository inside an otherwise successful invocation."""
+        self.java_setup(reactor=reactor)
+        baseline = self.invoke("run.sh")
+        self.assertEqual(0, baseline.returncode)
+        self.assert_status("PASS")
+        first = self.receipt.read_bytes()
+        manifest = self.target / "source-files.tsv"
+        original = manifest.read_bytes()
+        wrapper = self.root / "mvnw"
+        wrapper.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\n' + command + '\n')
+        result = self.invoke("run.sh")
+        self.assertEqual(original, manifest.read_bytes())
+        self.assertFalse(list(self.target.glob("postflight.*")))
+        return result, first
+
+    def test_reactor_java_drift_after_success_fails_analysis(self):
+        result, _ = self.run_with_change("echo 'class Changed {}' > Main.java")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_POSTFLIGHT_CONTENT_DRIFT", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_reactor_pom_loss_after_success_fails_analysis(self):
+        result, _ = self.run_with_change("rm pom.xml")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_POSTFLIGHT_CONTENT_DRIFT", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_external_envelope_source_addition_fails_analysis(self):
+        result, _ = self.run_with_change("echo 'class Added {}' > Added.java", reactor=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_POSTFLIGHT_CONTENT_DRIFT", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_incomplete_postflight_cannot_publish_success(self):
+        # Trigger the failure from the wrapper, after a healthy preflight.
+        control = self.bin / "find"
+        system_find = shutil.which("find")
+        self.assertIsNotNone(system_find)
+        control.write_text('#!/bin/sh\nif test -f "$1/break-scan"; then exit 1; fi\n'
+                           'exec "' + system_find + '" "$@"\n')
+        control.chmod(0o755)
+        result, _ = self.run_with_change("touch break-scan")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_SOURCE_SCAN_FAILED", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_replaced_inventory_cannot_publish_success(self):
+        result, _ = self.run_with_change("rm .m3/atomize-patternize/inventory.tsv")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_POSTFLIGHT_INVENTORY_DRIFT", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_removed_manifest_cannot_publish_success(self):
+        self.java_setup()
+        wrapper = self.root / "mvnw"
+        wrapper.write_text('#!/bin/sh\ncd "$(dirname "$0")" || exit 1\n'
+                           'rm .m3/target/atomize-patternize/source-files.tsv\n')
+        result = self.invoke("run.sh")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("M3_POSTFLIGHT_MANIFEST_DRIFT", result.stderr)
+        self.assert_status("FAIL")
+
+    def test_out_of_scope_output_preserves_receipt(self):
+        result, first = self.run_with_change("mkdir -p target; touch report.txt target/Generated.java")
+        self.assertEqual(0, result.returncode)
+        self.assert_status("PASS")
+        self.assertEqual(first, self.receipt.read_bytes())
+
+    def test_wrapper_failure_keeps_its_exit_even_after_drift(self):
+        result, _ = self.run_with_change("rm Main.java\nexit 31")
+        self.assertEqual(31, result.returncode)
+        self.assert_status("FAIL")
 
 
 if __name__ == "__main__":

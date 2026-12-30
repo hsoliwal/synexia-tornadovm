@@ -51,6 +51,41 @@ The execution snapshot is retained under `.m3/target/atomize-patternize/`:
 - `execution-receipt.tsv` — structural/content/bound roots and selected recipe artifact,
 - OpenRewrite/Maven output — analysis evidence only.
 
+An unsuccessful file traversal refuses with `M3_SOURCE_SCAN_FAILED` even when its partial output
+matches a previous inventory. No new inventory is bound from such a scan. The current run receipt
+starts with `analysisStatus=NOT_RUN`, so a failed preflight cannot leave a previous successful
+analysis status as the current result. The content scope remains ordinary Java and POM files;
+this is not Kotlin, Gradle, or whole-repository coverage.
+
+The current invocation publishes exactly one terminal analysis status. Before
+the selected recipe starts it remains `NOT_RUN`; after a nonzero recipe
+invocation it records `FAIL` while preserving the command's exit status;
+successful unchanged inputs retain `PASS` or `NO_JAVA_SOURCE_ROOTS`.
+The completed receipt is staged and renamed only after status is attached.
+This is a single-invocation contract, not a concurrency/locking guarantee.
+
+Before publishing `PASS`, the runner scans ordinary Java and POM inputs
+again after the last successful Maven call. It compares that snapshot with
+the preflight manifest and its bound digest. A changed file, addition or
+removal yields `M3_SOURCE_CHANGED_DURING_ANALYSIS` and a `FAIL` receipt.
+A failed final traversal also yields `FAIL`. The original manifest remains
+available for diagnosis. If Maven itself fails, its exit status takes
+precedence and the runner skips this extra scan.
+
+This adds one scan per successful Java analysis, irrespective of the number
+of POMs or external roots. Changes reverted between observations are invisible.
+Excluded build outputs and non-Java files other than POMs remain outside
+the comparison.
+
+The runner reads one inventory snapshot, validates its exact BOOTSTRAP_V1
+record roster and independently recomputes the structural and bound roots
+from the verified Java/POM manifest and historical inspectedFiles count.
+Declared POM/root rows and category counts must agree with the actual
+manifest before any recipe can start. A malformed or inconsistently
+rehashed plan is NOT_RUN. The historical inspectedFiles count is not an
+authenticated measurement of current non-Java files; changing those files
+does not invalidate the selected Java/POM content contract.
+
 Generated/build/vendor trees remain excluded. File names containing tab, CR, or LF are refused by
 the generator because this evidence format is deliberately line-oriented and exact.
 
@@ -65,6 +100,15 @@ export SYNEXIA_RECIPE_VERSION=<installed-version>
 
 A repository with no Java source is content-verified first and then exits cleanly with
 `NO_JAVA_SOURCE_ROOTS`; it does not require Maven or a recipe artifact.
+
+## Regression fixture
+
+```sh
+python3 .m3/atomize-patternize/test_scan_failure.py
+```
+
+The fixture runs both actual shell entry points on temporary repositories, including partial
+traversal, stale receipt and healthy replay cases. It does not install or invoke an external recipe.
 
 ## Run
 

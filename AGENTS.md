@@ -122,3 +122,23 @@ LDD is mandatory for new development, repair, atomization and patternization, in
 
 This invariant governs implementation and documentation; it does not supersede stricter safety, privacy, licensing, repository-specific constraints or required approval gates.
 <!-- END SYNEXIA-LDD-INVARIANT-1 -->
+
+
+<!-- M3-DCD-LDD-1:2026-12-26 -->
+## M3-DCD-LDD-1 donor-first, debug/log-driven development (all modules)
+For bugs, docs, enhancements, proposals, requirements, refactoring, tests and process changes: search and reconcile pinned existing implementations, donor forks, Maven artifacts, APIs, licenses and regression oracles first. Prefer reuse -> composition -> bridge -> adaptation -> fork -> new implementation only for typed gaps. Preserve contracts, licenses, provenance and stricter nested AGENTS rules. M3/MOP, FAQDD, SYNEXIA-LDD, deterministic CPU knowledge compilation, Luhn/Sumy navigation, optional bounded untrusted CpuLLM residuals; Maven-first and established-HTTP OpenAPI-first. Drill down Project->Module->Package->Class->Method->imports/callers/callees. Scaffold typed WHAT/HOW/WHY/IN/OUT/EFFECTS/COST/EXAMPLES stubs; log correlation IDs, span/parent, revision, contract hash, redacted input shape, branch, outcome, elapsed time and next independent gate. Reproduce bugs with minimal safe debugging statements and good/bad trace comparison to identify the earliest violated contract; logs are evidence, never proof. Run independent diff/lint/compile/test/runtime/security/license/privacy gates bottom-up; NOT_RUN and missing logs are never PASS. Independently qualify process improvements, record SHA-256 receipts and deposit permitted artifacts to GitHub and Drive. No archives; no secrets in logs. This additive policy does not certify execution.
+<!-- /M3-DCD-LDD-1:2026-12-26 -->
+
+<!-- SYNEXIA-LDD-2026-12-24:BEGIN -->
+## Mandatory LDD — Log-Driven Scaffolding Development
+
+Applies to every task, repository, project and agent, including a natural-language chat prompt or TODO. Reconcile existing work and pin the contract, source, task and applicable rules first. LDD extends the existing M3/MOP stub-log-fill invariant (SYNEXIA-MOP-STUB-LOG-FILL-1); it does not replace existing laws.
+
+- **Drill down:** repository → project → module → package → file → class → function/method → resolved imports, symbols and caller/callee contracts. Scaffold progressively and add structured entry/exit/error/effect evidence and documentation at each level, without changing existing signatures or behavior. Atomize and patternize through tested recipes. A new unimplemented stub must fail explicitly; never return fabricated success.
+- **Drill up:** verify the leaf and its real callers/callees, then reconcile file → package → module → project → repository and cross-repository consumers. Update documentation and traceable summaries at every boundary. Never widen or promote over failed, missing, stale or untested required evidence.
+- Each method packet is self-sufficient: identity, WHAT/HOW/WHY/IN/OUT/EFFECTS/COST/EXAMPLES, contract, resolved dependencies, caller assumptions, behavioral evidence, gate requirements and unknowns; one bounded unit per pass. Reuse MOP/M3 CPU-first tools (BLLSE, CAESAR, lexical/AST signals, regex and CPULLM/Luhn summarizers); local model for typed residue only.
+- Logs are observations, not proof. Preserve original evidence and source hashes; use digests/redaction, bounded capture and test-only scaffolding; never ship instrumentation or stubs in product postimages. Model outputs remain candidates; promote through tested recipe fixed point and independent diff → lint → compile → tests → runtime gates, with NOT_RUN distinct from PASS and FAIL.
+- Retain append-only source-pinned receipts, counterexamples and reviewed improvements to the process. Preserve repository-specific rules, licensing, ownership, single-writer leases, NRD and product/convergence boundaries. No history rewrite. Policy presence does not certify execution.
+
+Canonical owner: Synexia, SYNEXIA-MOP-STUB-LOG-FILL-1, LDD extension dated 2026-12-24. This portable rule is binding even when private canonical files are inaccessible.
+<!-- SYNEXIA-LDD-2026-12-24:END -->

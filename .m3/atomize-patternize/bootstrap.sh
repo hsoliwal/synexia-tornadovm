@@ -29,6 +29,11 @@ roots_file="$target/java-roots.txt"
 : > "$poms_file"
 : > "$roots_file"
 
+# Do not accept a partial traversal: process substitution hides find's exit status.
+scan="$(mktemp "$target/source-scan.XXXXXX")"
+trap 'rm -f -- "$scan"' EXIT
+find "$repo"     \( -type d \( -name .git -o -name .gradle -o -name .idea -o -name .mvn -o -name target -o -name build -o -name out -o -name node_modules -o -name generated-sources -o -name generated-test-sources -o -name vendor -o -name site-packages \) -prune \) -o     \( -type f -print0 \) > "$scan" || fail "M3_SOURCE_SCAN_FAILED"
+
 while IFS= read -r -d '' file; do
   case "$file" in
     "$repo"/.m3/atomize-patternize/*|"$repo"/.m3/target/*) continue ;;
@@ -67,9 +72,7 @@ while IFS= read -r -d '' file; do
   sha_again="$(sha256sum -- "$file" | awk '{print $1}')"
   [[ "$bytes" == "$bytes_again" && "$sha" == "$sha_again" ]] ||     fail "M3_SOURCE_CHANGED_DURING_SCAN:$rel"
   printf '%s\t%s\t%s\t%s\n' "$kind" "$rel" "$bytes_again" "$sha_again" >> "$body"
-done < <(
-  find "$repo"     \( -type d \( -name .git -o -name .gradle -o -name .idea -o -name .mvn -o -name target -o -name build -o -name out -o -name node_modules -o -name generated-sources -o -name generated-test-sources -o -name vendor -o -name site-packages \) -prune \) -o     \( -type f -print0 \)
-)
+done < "$scan"
 
 LC_ALL=C sort -t $'\t' -k2,2 -k1,1 "$body" > "$sorted"
 {

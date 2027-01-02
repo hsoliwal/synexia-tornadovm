@@ -15,7 +15,7 @@ Keep source changes and documentation claims tied to the exact commit and
 backend tested. Include commands, JDK/OS, device/driver details and separate
 passed, failed, skipped and not-run results. Documentation-only reviews should
 verify linked paths and command sources and say when builds or device tests
-were not executed. Preserve [module licenses](README.md#licenses-per-module),
+were not executed. Preserve [licenses](README.md#license),
 source headers and [first-party/upstream provenance](M3-SYNEXIA-RIGHTS.md).
 
 ## Upstream submission process

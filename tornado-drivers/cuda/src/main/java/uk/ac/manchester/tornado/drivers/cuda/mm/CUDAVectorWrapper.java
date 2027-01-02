@@ -26,12 +26,14 @@ import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.List;
 
+import uk.ac.manchester.tornado.api.options.DebugFlags;
 import uk.ac.manchester.tornado.runtime.common.JavaKind;
 import uk.ac.manchester.tornado.api.common.Access;
 import uk.ac.manchester.tornado.api.exceptions.TornadoInternalError;
 import uk.ac.manchester.tornado.api.exceptions.TornadoMemoryException;
 import uk.ac.manchester.tornado.api.exceptions.TornadoRuntimeException;
 import uk.ac.manchester.tornado.api.internal.annotations.Payload;
+import uk.ac.manchester.tornado.api.memory.HostMemory;
 import uk.ac.manchester.tornado.api.memory.XPUBuffer;
 import uk.ac.manchester.tornado.api.types.HalfFloat;
 import uk.ac.manchester.tornado.api.types.arrays.ByteArray;
@@ -47,7 +49,6 @@ import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
 import uk.ac.manchester.tornado.api.types.common.PrimitiveStorage;
 import uk.ac.manchester.tornado.drivers.cuda.CUDADeviceContext;
 import uk.ac.manchester.tornado.runtime.common.TornadoLogger;
-import uk.ac.manchester.tornado.runtime.common.TornadoOptions;
 import uk.ac.manchester.tornado.runtime.utils.TornadoUtils;
 
 public class CUDAVectorWrapper implements XPUBuffer {
@@ -94,9 +95,8 @@ public class CUDAVectorWrapper implements XPUBuffer {
 
         this.bufferId = deviceContext.getBufferProvider().getOrAllocateBufferWithSize(bufferSize, access);
 
-        if (TornadoOptions.FULL_DEBUG) {
-            new TornadoLogger().info("allocated: array kind=%s, size=%s, length offset=%d, header size=%d", kind.getJavaName(), humanReadableByteCount(bufferSize, true), bufferOffset,
-                    TornadoOptions.PANAMA_OBJECT_HEADER_SIZE);
+        if (DebugFlags.FULL_DEBUG.get()) {
+            new TornadoLogger().info("allocated: array kind=%s, size=%s, offset=%d", kind.getJavaName(), humanReadableByteCount(bufferSize, true), bufferOffset);
         }
     }
 
@@ -111,9 +111,8 @@ public class CUDAVectorWrapper implements XPUBuffer {
         bufferId = INIT_VALUE;
         bufferSize = INIT_VALUE;
 
-        if (TornadoOptions.FULL_DEBUG) {
-            new TornadoLogger().info("deallocated: array kind=%s, size=%s, length offset=%d, header size=%d", kind.getJavaName(), humanReadableByteCount(bufferSize, true), bufferOffset,
-                    TornadoOptions.PANAMA_OBJECT_HEADER_SIZE);
+        if (DebugFlags.FULL_DEBUG.get()) {
+            new TornadoLogger().info("deallocated: array kind=%s, size=%s, offset=%d", kind.getJavaName(), humanReadableByteCount(bufferSize, true), bufferOffset);
         }
     }
 
@@ -168,7 +167,7 @@ public class CUDAVectorWrapper implements XPUBuffer {
             return deviceContext.enqueueReadBuffer(executionPlanId, bufferId, offset, bytes, (byte[]) value, hostOffset, waitEvents);
         } else if (kind == JavaKind.Object) {
             if (value instanceof TornadoNativeArray nativeArray) {
-                return deviceContext.enqueueReadBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegmentWithHeader().address(), hostOffset, waitEvents);
+                return deviceContext.enqueueReadBuffer(executionPlanId, bufferId, offset, bytes, HostMemory.writableAddress(nativeArray.getSegment()), hostOffset, waitEvents);
             } else {
                 throw new TornadoRuntimeException("Type not supported: " + value.getClass());
             }
@@ -207,7 +206,7 @@ public class CUDAVectorWrapper implements XPUBuffer {
             return deviceContext.enqueueWriteBuffer(executionPlanId, bufferId, offset, bytes, (byte[]) value, hostOffset, waitEvents);
         } else if (kind == JavaKind.Object) {
             if (value instanceof TornadoNativeArray nativeArray) {
-                return deviceContext.enqueueWriteBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegmentWithHeader().address(), hostOffset, waitEvents);
+                return deviceContext.enqueueWriteBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegment().address(), hostOffset, waitEvents);
             } else {
                 throw new TornadoRuntimeException("Type not supported: " + value.getClass());
             }
@@ -248,7 +247,7 @@ public class CUDAVectorWrapper implements XPUBuffer {
             return deviceContext.readBuffer(executionPlanId, bufferId, offset, bytes, (byte[]) value, hostOffset, waitEvents);
         } else if (kind == JavaKind.Object) {
             if (value instanceof TornadoNativeArray nativeArray) {
-                return deviceContext.readBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegmentWithHeader().address(), hostOffset, waitEvents);
+                return deviceContext.readBuffer(executionPlanId, bufferId, offset, bytes, HostMemory.writableAddress(nativeArray.getSegment()), hostOffset, waitEvents);
             } else {
                 throw new TornadoRuntimeException("Type not supported: " + value.getClass());
             }
@@ -261,7 +260,7 @@ public class CUDAVectorWrapper implements XPUBuffer {
     private long sizeOf(final Object array) {
         long size;
         if (array instanceof TornadoNativeArray nativeArray) {
-            size = nativeArray.getNumBytesOfSegmentWithHeader();
+            size = nativeArray.getNumBytesOfSegment();
         } else if (array.getClass() == HalfFloat[].class) {
             size = (long) Array.getLength(array) * 2;
         } else {
@@ -319,7 +318,7 @@ public class CUDAVectorWrapper implements XPUBuffer {
             deviceContext.writeBuffer(executionPlanId, bufferId, offset, bytes, (byte[]) value, hostOffset, waitEvents);
         } else if (kind == JavaKind.Object) {
             if (value instanceof TornadoNativeArray nativeArray) {
-                deviceContext.writeBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegmentWithHeader().address(), hostOffset, waitEvents);
+                deviceContext.writeBuffer(executionPlanId, bufferId, offset, bytes, nativeArray.getSegment().address(), hostOffset, waitEvents);
             } else {
                 throw new TornadoRuntimeException("Data not supported: " + value.getClass());
             }

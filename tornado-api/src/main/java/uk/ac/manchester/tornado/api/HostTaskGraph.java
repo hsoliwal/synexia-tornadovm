@@ -102,7 +102,7 @@ final class HostTaskGraph implements TornadoTaskGraphInterface {
             if (parameters[i] instanceof KernelContext || parameters[i] instanceof TileContext) {
                 throw unsupported("device-context arguments");
             }
-            if (parameters[i] instanceof TornadoNativeArray array && array.isCUDADeviceView()) {
+            if (parameters[i] instanceof TornadoNativeArray array && array.isDeviceView()) {
                 throw unsupported("device-only array views");
             }
         }
@@ -366,6 +366,11 @@ final class HostTaskGraph implements TornadoTaskGraphInterface {
     }
 
     @Override
+    public void consumeFromDevice(TornadoTaskGraphInterface producer, Object... objects) {
+        throw unsupported("consumeFromDevice");
+    }
+
+    @Override
     public void consumeFromUnifiedMemory(Object... objects) {
         throw unsupported("consumeFromUnifiedMemory");
     }
@@ -470,6 +475,12 @@ final class HostTaskGraph implements TornadoTaskGraphInterface {
     @Override
     public Set<Object> getArgumentsLookup() {
         return Collections.unmodifiableSet(arguments);
+    }
+
+    /** Always false: a task that takes a device view is refused when it is added. */
+    @Override
+    public boolean hasDeviceViews() {
+        return false;
     }
 
     @Override

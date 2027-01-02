@@ -34,6 +34,7 @@ import java.util.regex.Pattern;
 
 import uk.ac.manchester.tornado.api.exceptions.TornadoBailoutRuntimeException;
 import uk.ac.manchester.tornado.api.exceptions.TornadoDeviceTileNotSupported;
+import uk.ac.manchester.tornado.api.options.CudaFlags;
 
 /**
  * Compiles a generated CUDA Tile C++ kernel to a cubin by driving nvcc.
@@ -146,6 +147,10 @@ public final class CUDATileCompiler {
             // -tilecubin emits a cubin containing the tile code; --tile-only skips SIMT
             // code generation, which the generated translation unit has none of anyway.
             var command = new ArrayList<>(List.of(nvcc, "-tilecubin", "--tile-only", "-std=c++20", "-arch=sm_" + computeMajor + computeMinor));
+            List<String> libraries = CUDAMathDxTile.libraries(source);
+            if (!libraries.isEmpty()) {
+                command.addAll(CUDAMathDxTile.flags(libraries, versionOf(nvcc)));
+            }
             if (extraFlags != null && !extraFlags.isBlank()) {
                 command.addAll(List.of(extraFlags.strip().split("\\s+")));
             }
@@ -188,10 +193,7 @@ public final class CUDATileCompiler {
             return resolvedNvcc;
         }
         var candidates = new ArrayList<String>();
-        String configured = System.getProperty("tornado.cuda.nvcc");
-        if (configured != null && !configured.isBlank()) {
-            candidates.add(configured);
-        }
+        CudaFlags.NVCC.find().filter(path -> !path.isBlank()).ifPresent(candidates::add);
         String cudaPath = System.getenv("CUDA_PATH");
         if (cudaPath != null && !cudaPath.isBlank()) {
             candidates.add(cudaPath + "/bin/nvcc");

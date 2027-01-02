@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import uk.ac.manchester.tornado.api.KernelContext;
+import uk.ac.manchester.tornado.api.options.CudaFlags;
 import uk.ac.manchester.tornado.api.tile.TileContext;
 import uk.ac.manchester.tornado.api.TornadoDeviceContext;
 import uk.ac.manchester.tornado.api.common.Access;
@@ -52,9 +53,9 @@ import uk.ac.manchester.tornado.api.types.matrix.TornadoMatrixInterface;
 import uk.ac.manchester.tornado.api.types.vectors.TornadoVectorsInterface;
 import uk.ac.manchester.tornado.api.types.volumes.TornadoVolumesInterface;
 import uk.ac.manchester.tornado.runtime.common.KernelStackFrame;
+import uk.ac.manchester.tornado.runtime.common.ProfilerActivation;
 import uk.ac.manchester.tornado.runtime.common.RuntimeUtilities;
 import uk.ac.manchester.tornado.runtime.common.TornadoLogger;
-import uk.ac.manchester.tornado.runtime.common.TornadoOptions;
 import uk.ac.manchester.tornado.runtime.common.TornadoXPUDevice;
 import uk.ac.manchester.tornado.runtime.common.XPUDeviceBufferState;
 import uk.ac.manchester.tornado.runtime.common.enums.DataTypeSize;
@@ -94,6 +95,7 @@ public class TornadoExecutionContext {
     private long executionPlanId;  // This is set at runtime. Thus, no need to clone this value.
     private long currentDeviceMemoryUsage;
     private boolean isExecutionGraphEnabled;
+    private boolean isDeviceWaitDeferred;
     private boolean isIntraPlanConcurrencyEnabled;
     private boolean isStagedTransfersEnabled;
     /** CU_LIMIT_DEV_RUNTIME_PENDING_LAUNCH_COUNT requested with withCUDAPendingLaunchCount, 0 when unset. */
@@ -125,7 +127,7 @@ public class TornadoExecutionContext {
         this.isIntraPlanConcurrencyEnabled = false;
         // Defaults to the -Dtornado.staged.transfers property, so the plan-level API overrides it
         // rather than replacing it.
-        this.isStagedTransfersEnabled = TornadoOptions.ENABLE_STAGED_TRANSFERS;
+        this.isStagedTransfersEnabled = CudaFlags.STAGED_TRANSFERS.get();
     }
 
     public KernelStackFrame[] getKernelStackFrame() {
@@ -223,13 +225,13 @@ public class TornadoExecutionContext {
             } else if (parameter instanceof TornadoVectorsInterface<?> tornadoVector) {
                 totalSize += tornadoVector.getNumBytes();
             } else if (parameter instanceof TornadoCollectionInterface<?> collection) {
-                totalSize += collection.getNumBytesWithHeader();
+                totalSize += collection.getNumBytes();
             } else if (parameter instanceof TornadoVolumesInterface<?> tornadoVolume) {
-                totalSize += tornadoVolume.getNumBytesWithHeader();
+                totalSize += tornadoVolume.getNumBytes();
             } else if (parameter instanceof TornadoMatrixInterface<?> tornadoMatrix) {
-                totalSize += tornadoMatrix.getNumBytesWithHeader();
+                totalSize += tornadoMatrix.getNumBytes();
             } else if (parameter instanceof TornadoImagesInterface<?> tornadoImage) {
-                totalSize += tornadoImage.getNumBytesWithHeader();
+                totalSize += tornadoImage.getNumBytes();
             } else if (parameter instanceof KernelContext || parameter instanceof TileContext || parameter instanceof AtomicInteger) {
                 // Host-side only: contributes nothing to the device footprint. TileContext belongs
                 // here for the same reason KernelContext does, and omitting it made a tile task
@@ -620,7 +622,7 @@ public class TornadoExecutionContext {
                 final LocalObjectState localState = objectState.get(i);
                 Event event = localState.sync(executionPlanId, object, meta().getXPUDevice());
 
-                if (TornadoOptions.isProfilerEnabled() && event != null) {
+                if (ProfilerActivation.isEnabled() && event != null) {
                     long value = profiler.getTimer(ProfilerType.COPY_OUT_TIME_SYNC);
                     value += event.getElapsedTime();
                     profiler.setTimer(ProfilerType.COPY_OUT_TIME_SYNC, value);
@@ -753,13 +755,25 @@ public class TornadoExecutionContext {
         this.currentDeviceMemoryUsage = currentDeviceMemoryUsage;
     }
 
-
     public void addPersistedObject(String taskgraphUniqueName, Object value) {
         persistedTaskToObjectsMap.computeIfAbsent(taskgraphUniqueName, k -> new ArrayList<>()).add(value);
     }
 
     public Map<String, List<Object>> getPersistedTaskToObjectsMap() {
         return persistedTaskToObjectsMap;
+    }
+
+    /**
+     * Whether this run of the task-graph leaves the device running when it returns: the interpreter
+     * skips its closing flush and launches execution graphs without waiting for them. The execution
+     * plan waits for the device once, after its last task-graph.
+     */
+    public void setDeviceWaitDeferred(boolean deferred) {
+        this.isDeviceWaitDeferred = deferred;
+    }
+
+    public boolean isDeviceWaitDeferred() {
+        return isDeviceWaitDeferred;
     }
 
     public void setExecutionGraphEnabled(boolean enabled) {

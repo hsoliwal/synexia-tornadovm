@@ -31,12 +31,15 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import uk.ac.manchester.tornado.api.options.MetalFlags;
 import uk.ac.manchester.tornado.api.exceptions.TornadoMemoryException;
+import uk.ac.manchester.tornado.api.exceptions.TornadoRuntimeException;
 import uk.ac.manchester.tornado.api.exceptions.TornadoUnifiedMemoryNotSupported;
 import uk.ac.manchester.tornado.drivers.metal.exceptions.MetalException;
 import uk.ac.manchester.tornado.runtime.ffm.FFMSupport;
@@ -91,6 +94,20 @@ public final class MetalObjects {
      */
     private static final Map<Long, Long> UNIFIED_MEMORY_OFFSETS = new ConcurrentHashMap<>();
 
+    /** Host memory mapped by {@link #mapOnUnifiedMemory}: its device, address and page-rounded length. */
+    private record MappedRange(long device, long address, long length) {
+    }
+
+    /**
+     * The buffer that maps each range, and how many mappings share it. Every task graph that
+     * consumes the same memory gets this one buffer: Metal counts each buffer whole against the
+     * device, so a second buffer over the same pages would count them twice. Example: a plan with
+     * prefill and decode graphs over 15 GiB of weights allocates 15 GiB, not 30.
+     */
+    private static final Map<MappedRange, long[]> MAPPED_RANGES = new HashMap<>();
+
+    private static final Map<Long, MappedRange> RANGE_OF_BUFFER = new HashMap<>();
+
     private MetalObjects() {
     }
 
@@ -118,8 +135,10 @@ public final class MetalObjects {
     private static final class Arg {
         int kind;
         long buffer;
-        /** Byte offset the device buffer is bound at; non-zero only for a no-copy buffer. */
+        /** Byte offset the device buffer is bound at; non-zero only for a no-copy or a borrowed buffer. */
         long offset;
+        /** Whether another library owns the device buffer. */
+        boolean borrowed;
         byte[] bytes;
         long size;
     }
@@ -154,20 +173,24 @@ public final class MetalObjects {
         final long startNs;
         final long endNs;
         final long commandBuffer;
-        /** The queue a kernel was encoded on and the shared-event value its command buffer signals; 0 for transfers. */
-        final long queue;
+        /**
+         * The queue a kernel was encoded on and the shared-event value its command buffer signals; null
+         * and 0 for transfers. Held by reference, not by queue address: a released queue's address can
+         * be reused by a new queue.
+         */
+        final QueueEvent queueEvent;
         final long value;
 
         TimingEvent(long queuedNs, long startNs, long endNs, long commandBuffer) {
-            this(queuedNs, startNs, endNs, commandBuffer, 0, 0);
+            this(queuedNs, startNs, endNs, commandBuffer, null, 0);
         }
 
-        TimingEvent(long queuedNs, long startNs, long endNs, long commandBuffer, long queue, long value) {
+        TimingEvent(long queuedNs, long startNs, long endNs, long commandBuffer, QueueEvent queueEvent, long value) {
             this.queuedNs = queuedNs;
             this.startNs = startNs;
             this.endNs = endNs;
             this.commandBuffer = commandBuffer;
-            this.queue = queue;
+            this.queueEvent = queueEvent;
             this.value = value;
         }
     }
@@ -308,13 +331,19 @@ public final class MetalObjects {
         QueueEvent queueEvent = QUEUE_EVENTS.remove(queue);
         if (queueEvent != null) {
             synchronized (queueEvent) {
+                // Another thread may still hold this QueueEvent, reached through a buffer this queue used
+                // last. Everything on the queue has finished, so a waiter that finds it closed returns
+                // without touching the event; one already waiting holds its own reference to it.
+                queueEvent.closed = true;
+                // Empty after any execution that reached awaitBorrowedBuffers, which is what reports a failure.
+                forgetBorrowedWork(queueEvent);
                 if (queueEvent.lastCommitted != 0) {
                     ObjCRuntime.release(queueEvent.lastCommitted);
                     queueEvent.lastCommitted = 0;
                 }
-            }
-            if (queueEvent.event != 0) {
-                ObjCRuntime.release(queueEvent.event);
+                if (queueEvent.event != 0) {
+                    ObjCRuntime.release(queueEvent.event);
+                }
             }
         }
         ObjCRuntime.release(queue);
@@ -345,6 +374,19 @@ public final class MetalObjects {
     }
 
     public static void releaseMemObject(long buffer) {
+        synchronized (MAPPED_RANGES) {
+            MappedRange range = RANGE_OF_BUFFER.get(buffer);
+            if (range != null) {
+                long[] shared = MAPPED_RANGES.get(range);
+                if (--shared[1] > 0) {
+                    // Another mapping of the same memory still uses the buffer.
+                    ObjCRuntime.release(buffer);
+                    return;
+                }
+                MAPPED_RANGES.remove(range);
+                RANGE_OF_BUFFER.remove(buffer);
+            }
+        }
         // A command buffer still in flight keeps its own reference to the buffer.
         BUFFER_USES.remove(buffer);
         UNIFIED_MEMORY_OFFSETS.remove(buffer);
@@ -570,6 +612,23 @@ public final class MetalObjects {
         placeArg(state, index, arg);
     }
 
+    /**
+     * Binds an MTLBuffer that another library owns. The offset is this argument's: another argument
+     * can bind the same buffer at a different one.
+     */
+    public static void setBorrowedKernelArgRef(long kernel, int index, long buffer, long offset) {
+        KernelState state = KERNELS.get(kernel);
+        if (state == null) {
+            return;
+        }
+        Arg arg = new Arg();
+        arg.kind = 0;
+        arg.buffer = buffer;
+        arg.offset = offset;
+        arg.borrowed = true;
+        placeArg(state, index, arg);
+    }
+
     private static void placeArg(KernelState state, int index, Arg arg) {
         while (state.args.size() <= index) {
             state.args.add(null);
@@ -586,18 +645,18 @@ public final class MetalObjects {
      * order they were encoded, so the kernels of a task graph still run one after another. The CPU
      * waits only where it needs a result: a host read or write of a buffer that a pending command
      * buffer binds (see {@link #awaitBuffer}), a wait on an event, {@link #finish} and blits. Set
-     * {@code -Dtornado.metal.dispatch.batch=False} to commit and wait for every kernel.
+     * {@code -Dtornado.metal.dispatch.batch=false} to commit and wait for every kernel.
      */
-    private static final boolean BATCH = Boolean.parseBoolean(System.getProperty("tornado.metal.dispatch.batch", "True"));
+    private static final boolean BATCH = MetalFlags.DISPATCH_BATCH.get();
 
     /**
      * Kernels per command buffer before it is committed. Small batches keep the GPU working while the
      * CPU encodes the next kernels; large ones leave it idle until a whole batch is encoded. Measured
      * on an M4 Pro, Qwen3-0.6B decode (tg64, tok/s, F16 / Q8_0) at batch sizes 1, 2, 4, 8 and 32:
      * 58 / 60, 64 / 64, 57 / 58, 50 / 48 and 41 / 43, against 19 / 18 committing and waiting for
-     * every kernel ({@code -Dtornado.metal.dispatch.batchSize=N} to change it).
+     * every kernel ({@code -Dtornado.metal.dispatch.batch.size=N} to change it).
      */
-    private static final int BATCH_SIZE = Math.max(1, Integer.getInteger("tornado.metal.dispatch.batchSize", 2));
+    private static final int BATCH_SIZE = Math.max(1, MetalFlags.DISPATCH_BATCH_SIZE.get());
 
     /** Whether kernels are batched into shared command buffers rather than waited for one by one. */
     public static boolean batchesDispatches() {
@@ -619,8 +678,12 @@ public final class MetalObjects {
         }
     }
 
-    /** The queue and shared-event value of the last command buffer that bound a buffer. */
-    private record BufferUse(long queue, long value) {
+    /**
+     * The queue and shared-event value of the last command buffer that bound a buffer. The queue is
+     * held by reference, not by address: a buffer can outlive the queue that used it last, whose
+     * address a new queue can then reuse.
+     */
+    private record BufferUse(QueueEvent queueEvent, long value) {
     }
 
     private static final Map<Long, BufferUse> BUFFER_USES = new ConcurrentHashMap<>();
@@ -664,7 +727,7 @@ public final class MetalObjects {
         for (Arg arg : state.args) {
             if (arg != null && arg.kind == 0 && arg.buffer != 0) {
                 BufferUse use = BUFFER_USES.get(arg.buffer);
-                if (use != null && use.queue() != queue) {
+                if (use != null && use.queueEvent() != queueEvent) {
                     awaitBuffer(arg.buffer);
                 }
             }
@@ -689,7 +752,11 @@ public final class MetalObjects {
                         case 0 -> {
                             if (arg.buffer != 0) {
                                 MetalAPI.setBuffer(encoder, arg.buffer, arg.offset, i);
-                                BUFFER_USES.put(arg.buffer, new BufferUse(queue, value));
+                                BufferUse use = new BufferUse(queueEvent, value);
+                                BUFFER_USES.put(arg.buffer, use);
+                                if (arg.borrowed) {
+                                    recordBorrowedUse(queueEvent, arg.buffer, use, commandBuffer);
+                                }
                             }
                         }
                         case 1 -> {
@@ -733,7 +800,7 @@ public final class MetalObjects {
         if (!batched) {
             waitForValue(queueEvent, value);
         }
-        return registerEvent(new TimingEvent(queuedNs, 0, 0, retainedCommandBuffer, queue, value));
+        return registerEvent(new TimingEvent(queuedNs, 0, 0, retainedCommandBuffer, queueEvent, value));
     }
 
     /** The queue's open command buffer, started if there is none. Caller holds the queue event's lock. */
@@ -790,9 +857,9 @@ public final class MetalObjects {
      * work, while completion of the command buffer reaches the CPU some 60-90 us later on Apple
      * silicon, so this takes that delay off every wait. A queue whose last wait took longer than
      * {@link #SPIN_BUDGET_NS} blocks right away on the next one (see {@link QueueEvent#block}). Set
-     * {@code -Dtornado.metal.dispatch.spinWait=False} to wait with {@code waitUntilCompleted}.
+     * {@code -Dtornado.metal.dispatch.spin.wait=false} to wait with {@code waitUntilCompleted}.
      */
-    private static final boolean SPIN_WAIT = Boolean.parseBoolean(System.getProperty("tornado.metal.dispatch.spinWait", "True"));
+    private static final boolean SPIN_WAIT = MetalFlags.DISPATCH_SPIN_WAIT.get();
 
     /** Command buffer status and the spin budget are checked every this many polls. */
     private static final int STATUS_POLL_INTERVAL = 64;
@@ -813,6 +880,10 @@ public final class MetalObjects {
         Batch open;
         /** The last committed command buffer, retained, for blocking waits. Guarded by this object's lock. */
         long lastCommitted;
+        /** The last use of each borrowed buffer bound since the last wait for them. Guarded by this object's lock. */
+        final Map<Long, BufferUse> borrowedUses = new HashMap<>();
+        /** The command buffers that bound them, each retained once. Guarded by this object's lock. */
+        final List<Long> borrowedCommandBuffers = new ArrayList<>();
         /**
          * Whether the last wait on this queue took longer than {@link #SPIN_BUDGET_NS}. The next wait
          * then blocks right away: for long kernels, polling cannot save a meaningful share of the time,
@@ -830,6 +901,11 @@ public final class MetalObjects {
          * lock.
          */
         long foreignCover;
+        /**
+         * Set by {@link #releaseCommandQueue} once the queue's work has finished, before the queue and
+         * its event are released. Guarded by this object's lock.
+         */
+        boolean closed;
 
         QueueEvent(long queue, long event) {
             this.queue = queue;
@@ -858,7 +934,12 @@ public final class MetalObjects {
     /** Returns once the command buffer that signals {@code value} on the queue has finished, committing it first if it is still open. */
     private static void waitForValue(QueueEvent queueEvent, long value) {
         long commandBuffer;
+        long event;
         synchronized (queueEvent) {
+            if (queueEvent.closed) {
+                // Released after everything on it finished: nothing to wait for.
+                return;
+            }
             if (queueEvent.open != null && queueEvent.open.value <= value) {
                 commitOpenBatch(queueEvent);
             }
@@ -871,9 +952,11 @@ public final class MetalObjects {
             // Command buffers on a queue finish in order, so the last committed one finishing
             // implies the one that signals value has finished.
             commandBuffer = ObjCRuntime.retain(queueEvent.lastCommitted);
+            // Polled outside the lock, so retained in case the queue is released meanwhile.
+            event = queueEvent.event != 0 ? ObjCRuntime.retain(queueEvent.event) : 0;
         }
         try {
-            if (!SPIN_WAIT || queueEvent.event == 0) {
+            if (!SPIN_WAIT || event == 0) {
                 MetalAPI.waitUntilCompleted(commandBuffer);
                 return;
             }
@@ -884,7 +967,7 @@ public final class MetalObjects {
                 return;
             }
             int polls = 0;
-            while (MetalAPI.sharedEventSignaledValue(queueEvent.event) < value) {
+            while (MetalAPI.sharedEventSignaledValue(event) < value) {
                 if (++polls % STATUS_POLL_INTERVAL == 0) {
                     if (System.nanoTime() - start > SPIN_BUDGET_NS) {
                         MetalAPI.waitUntilCompleted(commandBuffer);
@@ -900,6 +983,9 @@ public final class MetalObjects {
             }
         } finally {
             ObjCRuntime.release(commandBuffer);
+            if (event != 0) {
+                ObjCRuntime.release(event);
+            }
         }
     }
 
@@ -932,6 +1018,10 @@ public final class MetalObjects {
     private static void awaitForeignWork(QueueEvent queueEvent) {
         long cover;
         synchronized (queueEvent) {
+            if (queueEvent.closed) {
+                // Released after everything on it, library work included, finished.
+                return;
+            }
             if (queueEvent.foreignPending) {
                 commitOpenBatch(queueEvent);
             }
@@ -973,11 +1063,68 @@ public final class MetalObjects {
         if (use == null) {
             return;
         }
-        QueueEvent queueEvent = QUEUE_EVENTS.get(use.queue());
-        if (queueEvent == null || (queueEvent.event != 0 && MetalAPI.sharedEventSignaledValue(queueEvent.event) >= use.value())) {
+        // The queue may be released by its own thread at any time: waitForValue checks the event
+        // under the queue event's lock, which the release takes too.
+        waitForValue(use.queueEvent(), use.value());
+    }
+
+    /** Records a dispatch that binds a borrowed buffer. Caller holds the queue event's lock. */
+    private static void recordBorrowedUse(QueueEvent queueEvent, long buffer, BufferUse use, long commandBuffer) {
+        queueEvent.borrowedUses.put(buffer, use);
+        // A batch binds many buffers in one command buffer, which is retained once. Being retained, its
+        // address cannot come back as a later command buffer's.
+        if (queueEvent.borrowedCommandBuffers.isEmpty() || queueEvent.borrowedCommandBuffers.getLast() != commandBuffer) {
+            queueEvent.borrowedCommandBuffers.add(ObjCRuntime.retain(commandBuffer));
+        }
+    }
+
+    /**
+     * Returns once everything encoded on {@code queue} has finished, for the owner of a borrowed
+     * buffer, and stops tracking what it borrowed: no {@link #releaseMemObject} ends the use of a
+     * buffer TornadoVM does not own. It covers library work too, which binds no kernel argument.
+     *
+     * <p>
+     * A queue is encoded on by the one thread it belongs to, which is the thread calling this, so
+     * nothing joins the queue while this waits, and what it forgets has finished. Another queue's use
+     * of the same buffer has its own {@link BufferUse}, which {@link #forgetBorrowedWork} leaves alone.
+     * </p>
+     *
+     * @throws TornadoRuntimeException
+     *     if a command buffer of this backend that bound a borrowed buffer failed. A library's own
+     *     command buffers are not known here, and its failures are its provider's to report.
+     */
+    public static void awaitBorrowedBuffers(long queue) {
+        finish(queue);
+        QueueEvent queueEvent = QUEUE_EVENTS.get(queue);
+        if (queueEvent == null) {
             return;
         }
-        waitForValue(queueEvent, use.value());
+        boolean failed;
+        synchronized (queueEvent) {
+            failed = forgetBorrowedWork(queueEvent);
+        }
+        if (failed) {
+            throw new TornadoRuntimeException("A kernel that bound a borrowed MTLBuffer failed on the GPU: the buffer does not hold its results");
+        }
+    }
+
+    /**
+     * Drops the tracking of a queue whose work has finished, returning whether any of its command
+     * buffers failed. A use another queue has made since stays in {@link #BUFFER_USES}. Caller holds
+     * the queue event's lock.
+     */
+    private static boolean forgetBorrowedWork(QueueEvent queueEvent) {
+        for (Map.Entry<Long, BufferUse> entry : queueEvent.borrowedUses.entrySet()) {
+            BUFFER_USES.remove(entry.getKey(), entry.getValue());
+        }
+        queueEvent.borrowedUses.clear();
+        boolean failed = false;
+        for (long commandBuffer : queueEvent.borrowedCommandBuffers) {
+            failed |= MetalAPI.commandBufferStatus(commandBuffer) == MetalAPI.MTL_COMMAND_BUFFER_STATUS_ERROR;
+            ObjCRuntime.release(commandBuffer);
+        }
+        queueEvent.borrowedCommandBuffers.clear();
+        return failed;
     }
 
     private static MemorySegment mtlSize(Arena arena, long width, long height, long depth) {
@@ -1052,6 +1199,32 @@ public final class MetalObjects {
 
     // ------------------------------------------------------------------ queue lifecycle
 
+    /**
+     * Commits the queue's open command buffer and returns the value its shared event reaches once
+     * everything encoded on the queue so far has finished, or 0 when nothing was encoded on it.
+     */
+    public static long markFence(long queue) {
+        QueueEvent queueEvent = QUEUE_EVENTS.get(queue);
+        if (queueEvent == null) {
+            return 0;
+        }
+        synchronized (queueEvent) {
+            commitOpenBatch(queueEvent);
+            return queueEvent.value;
+        }
+    }
+
+    /** Returns once the queue's shared event has reached a value from {@link #markFence}. */
+    public static void awaitFence(long queue, long value) {
+        if (value == 0) {
+            return;
+        }
+        QueueEvent queueEvent = QUEUE_EVENTS.get(queue);
+        if (queueEvent != null) {
+            waitForValue(queueEvent, value);
+        }
+    }
+
     /** Commits the queue's open command buffer without waiting for it. */
     public static void flush(long queue) {
         QueueEvent queueEvent = QUEUE_EVENTS.get(queue);
@@ -1105,9 +1278,8 @@ public final class MetalObjects {
         if (state == null) {
             return;
         }
-        QueueEvent queueEvent = state.queue != 0 ? QUEUE_EVENTS.get(state.queue) : null;
-        if (queueEvent != null) {
-            waitForValue(queueEvent, state.value);
+        if (state.queueEvent != null) {
+            waitForValue(state.queueEvent, state.value);
         } else if (state.commandBuffer != 0) {
             MetalAPI.waitUntilCompleted(state.commandBuffer);
         }
@@ -1180,21 +1352,23 @@ public final class MetalObjects {
         return source;
     }
 
-    /** GPU-to-GPU blit of a sub-range from {@code source} into {@code destination}. */
-    public static long mapOnDeviceMemoryNDRegion(long queue, long destination, long source, long offset, int sizeDataType, long headerSize, long sizeSource, long sizeDest) {
+    /**
+     * GPU-to-GPU blit of the elements of {@code source} from element {@code offset} on into {@code destination},
+     * clamped to what both buffers hold.
+     */
+    public static long mapOnDeviceMemoryNDRegion(long queue, long destination, long source, long offset, int sizeDataType, long sizeSource, long sizeDest) {
         if (queue == 0 || source == 0 || destination == 0) {
             return destination;
         }
-        long headerBytes = headerSize * 4;
-        long sourceOffset = headerBytes + offset * sizeDataType;
-        long copySize = sizeDest > headerBytes ? sizeDest - headerBytes : 0;
-        if (copySize == 0) {
+        long sourceOffset = offset * sizeDataType;
+        long copySize = Math.min(sizeDest, sizeSource - sourceOffset);
+        if (copySize <= 0) {
             return destination;
         }
         try (ObjCRuntime.AutoreleasePool pool = new ObjCRuntime.AutoreleasePool()) {
             long commandBuffer = MetalAPI.commandBuffer(queue);
             long blit = MetalAPI.blitCommandEncoder(commandBuffer);
-            MetalAPI.blitCopy(blit, source, bufferOffset(source) + sourceOffset, destination, bufferOffset(destination) + headerBytes, copySize);
+            MetalAPI.blitCopy(blit, source, bufferOffset(source) + sourceOffset, destination, bufferOffset(destination), copySize);
             MetalAPI.endEncoding(blit);
             commitAndWait(queue, commandBuffer);
         }
@@ -1217,16 +1391,26 @@ public final class MetalObjects {
         long start = address - address % PAGE_SIZE;
         long offset = address - start;
         long length = ((offset + segment.byteSize() + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE;
-        long buffer = MetalAPI.newBufferWithBytesNoCopy(device, start, length, MetalAPI.MTL_RESOURCE_STORAGE_MODE_SHARED);
-        if (buffer == 0) {
-            throw new TornadoMemoryException("consumeFromUnifiedMemory: Metal refused to map " + segment.byteSize() + " bytes of host memory");
+        MappedRange range = new MappedRange(device, address, length);
+        synchronized (MAPPED_RANGES) {
+            long[] shared = MAPPED_RANGES.get(range);
+            if (shared != null) {
+                shared[1]++;
+                return ObjCRuntime.retain(shared[0]);
+            }
+            long buffer = MetalAPI.newBufferWithBytesNoCopy(device, start, length, MetalAPI.MTL_RESOURCE_STORAGE_MODE_SHARED);
+            if (buffer == 0) {
+                throw new TornadoMemoryException("consumeFromUnifiedMemory: Metal refused to map " + segment.byteSize() + " bytes of host memory");
+            }
+            if (MetalAPI.bufferContents(buffer) + offset != address) {
+                ObjCRuntime.release(buffer);
+                throw new TornadoMemoryException("consumeFromUnifiedMemory: Metal buffer contents do not alias the supplied host storage");
+            }
+            UNIFIED_MEMORY_OFFSETS.put(buffer, offset);
+            MAPPED_RANGES.put(range, new long[] { buffer, 1 });
+            RANGE_OF_BUFFER.put(buffer, range);
+            return buffer;
         }
-        if (MetalAPI.bufferContents(buffer) + offset != address) {
-            ObjCRuntime.release(buffer);
-            throw new TornadoMemoryException("consumeFromUnifiedMemory: Metal buffer contents do not alias the supplied host storage");
-        }
-        UNIFIED_MEMORY_OFFSETS.put(buffer, offset);
-        return buffer;
     }
 
     /**
@@ -1247,7 +1431,7 @@ public final class MetalObjects {
             throw new TornadoUnifiedMemoryNotSupported("consumeFromUnifiedMemory: the backing address or extent is invalid or would overflow page rounding");
         }
         if (address % Integer.BYTES != 0) {
-            throw new TornadoUnifiedMemoryNotSupported("consumeFromUnifiedMemory: the array header must be aligned to at least four bytes");
+            throw new TornadoUnifiedMemoryNotSupported("consumeFromUnifiedMemory: the array's storage must be aligned to at least four bytes");
         }
         if (!segment.isMapped() && (address % PAGE_SIZE != 0 || bytes % PAGE_SIZE != 0)) {
             throw new TornadoUnifiedMemoryNotSupported(

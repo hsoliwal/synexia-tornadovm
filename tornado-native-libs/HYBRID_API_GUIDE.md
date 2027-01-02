@@ -12,6 +12,13 @@ call (and vice-versa) with **no extra copies and no manual memory management**.
 > The NVIDIA providers require the **CUDA backend** (`make BACKEND=cuda`) and an NVIDIA GPU; the
 > Apple MLX provider requires the **Metal backend** (`make BACKEND=metal`) on Apple silicon. A library
 > task on a backend its provider does not support is reported as `UNSUPPORTED`.
+>
+> On AMD GPUs, with the **HIP backend** (`make BACKEND=hip`), the same factories run unchanged on the
+> ROCm counterparts: hipBLAS/hipBLASLt, hipFFT, hipRAND, hipSPARSE, RCCL, MIOpen (and Composable Kernel
+> attention for SDPA), Composable Kernel GEMMs for the CUTLASS functions, hipDF for cuDF and hipVS for
+> cuVS. The libraries come with ROCm, except hipDF and hipVS (see the tornado-cudf and tornado-cuvs
+> READMEs); the HIP build compiles the Composable Kernel kernels itself. HIP graphs take the place of
+> CUDA Graphs.
 
 ---
 
@@ -81,7 +88,7 @@ task). It never goes through the JIT compiler. Instead:
   the provider factory, so the data-flow graph knows what to transfer and when.
 - It flows through the standard `ALLOC` / `TRANSFER` / `LAUNCH` bytecodes.
 - At `LAUNCH`, the interpreter resolves each *reference* argument to the **raw
-  device pointer** of its TornadoVM buffer (past the 24-byte array header) and
+  device pointer** of its element 0 in the TornadoVM buffer and
   dispatches the call through a **library provider** instead of launching a
   kernel. Scalars are passed through as boxed values.
 
@@ -142,6 +149,7 @@ Factories (`uk.ac.manchester.tornado.cublas.CuBlas`):
 | `cublasSgemmTF32(...)` | SGEMM using TF32 tensor cores |
 | `cublasGemmExFP16(...)` | FP16 inputs and output, tensor-core GEMM |
 | `cublasGemmExFP16FP32(...)` | FP16 inputs, **FP32 output** — keeps accumulation precision at the boundary |
+| `cublasGemmExFP16FP32At(..., offsetC)` | As above, writing `C` from element `offsetC` on, so several GEMMs can fill column blocks of one output |
 | `cublasGemmExBF16(...)` | BF16 inputs and output (`BFloat16Array`), tensor-core GEMM |
 | `cublasSgemmStridedBatched(...)` | batched SGEMM |
 
@@ -257,8 +265,9 @@ new TaskGraph("ffn")
     .transferToHost(DataTransferMode.EVERY_EXECUTION, y);
 ```
 
-**Constraint:** TornadoVM device pointers are only 8-byte aligned (array base +
-24-byte header), so the FP16 kernels use 4-half vector loads and require
+**Constraint:** TornadoVM device pointers are only guaranteed 8-byte alignment (an
+argument can start at an offset into its buffer, such as an array field of an
+object), so the FP16 kernels use 4-half vector loads and require
 **`k` and `n` to be multiples of 4** — the factory rejects other shapes with a
 clear message. FP32 SIMT has no constraint.
 
@@ -448,7 +457,7 @@ running until every rank has joined: NCCL's bootstrap listener lives in it.
 
 ```java
 // rank 0
-NcclUniqueId id = NcclUniqueId.create();
+NcclUniqueId id = NcclUniqueId.create(gpu);
 publish(id.toBase64());                                         // however the job reaches its processes
 NcclCommunicator comm = NcclCommunicator.create(id, worldSize, 0, gpu);
 // every other process
@@ -462,8 +471,8 @@ on its own, so no warm-up is needed. Close the plans before the communicator: a 
 refers to it.
 
 `BenchmarkNcclAllReduce` and `BenchmarkNcclSendRecv` compare a step with an NCCL all-reduce or ring
-exchange against handing the buffers on through the host (`-Dtornado.nccl.benchmark.cudaGraph=true`
-runs every plan as a CUDA graph).
+exchange against handing the buffers on through the host (`--cuda-graph` runs every plan as a CUDA
+graph).
 
 > **cuTENSOR** (`nvidia/cutensor`, tensor contractions / einsum) is implemented
 > on branch `hybrid-cutensor` but is **not part of this build**.
@@ -767,7 +776,7 @@ Key SPI types (in `tornado-runtime/.../runtime/library/spi/`):
   directly). **cuBLAS is column-major** — pass the transpose op or swap operands.
 - **Data types.** `FloatArray` (FP32), `HalfFloatArray` (FP16, via
   `new HalfFloat(float)` / `.get(i).getFloat32()`), `DoubleArray` (FP64, cuFFT
-  Z2Z). Device pointer = buffer base **+ 24-byte header**.
+  Z2Z). Device pointer = the array's element 0.
 - **Alignment.** Guaranteed 8-byte. The FP16 CUTLASS kernels therefore need
   `k, n` multiples of 4.
 - **`beta != 0`.** The output operand becomes `READ_WRITE`; transfer its initial

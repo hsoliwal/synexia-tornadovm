@@ -43,11 +43,13 @@ filename.
 SDKs built per platform (jdk21 + jdk22plus profiles x backend, via sdkman
 Temurin or an explicit --jdk21-home/--jdk22plus-home override):
   - macOS   : opencl, metal
-  - Linux   : opencl, cuda, full
+  - Linux   : opencl, cuda
   - Linux aarch64 : cuda
   - Windows : opencl, cuda   (--jdk21-home/--jdk22plus-home required)
+  - Linux HIP (--hip) : hip  (needs ROCm, so it runs on its own amd-builder machine)
 
-"full" means opencl+cuda combined into a single archive.
+No combined "full" (opencl+cuda) SDK is released: its name suggested every
+backend, HIP included. BACKEND=opencl,cuda still builds one by hand.
 
 A profile whose JDK home can't be resolved (not installed via sdkman, or an
 invalid --jdkXX-home) is skipped with a warning rather than aborting the
@@ -63,6 +65,9 @@ match the build JDK gpu-ci-platform.yml already pins for reproducibility
 Usage:
   python3 scripts/build-release-sdks.py --version v4.0.0
   python3 scripts/build-release-sdks.py --version v4.0.0 --output-dir /path/to/output
+
+  # HIP SDKs only, on a Linux machine with ROCm (ROCM_PATH set):
+  python3 scripts/build-release-sdks.py --version v4.0.0 --hip
 
   # Windows (JDK paths required up front for both profiles):
   python scripts\\build-release-sdks.py --version v4.0.0 ^
@@ -237,9 +242,11 @@ def resolve_jdk_home(profile, build_major, override):
 # Backends to build per platform.  Each entry becomes BACKEND=<value> in make.
 # On macOS/Linux the Makefile target is:  make sdk BACKEND=<value>
 # On Windows it is:  nmake /f Makefile.mak sdk BACKEND=<value>
-# opencl+cuda is labelled "full" automatically by bin/compile.
+# opencl+cuda would be labelled "full" by bin/compile; it is no longer released.
 # A "<platform>-<arch>" key (arch as in the output dir name) overrides the
-# per-platform entry for that architecture only.
+# per-platform entry for that architecture only. A "<platform>-hip" key is used
+# instead of both when --hip is given: the HIP SDKs need ROCm, so they are built
+# on a separate machine (the amd-builder runner) and never with the others.
 BUILDS = {
     "macos": [
         "opencl",
@@ -248,10 +255,12 @@ BUILDS = {
     "linux": [
         "opencl",
         "cuda",
-        "opencl,cuda",
     ],
     "linux-aarch64": [
         "cuda",
+    ],
+    "linux-hip": [
+        "hip",
     ],
     "windows": [
         "opencl",
@@ -627,6 +636,36 @@ def patch_worktree_glibc_compat(worktree_path, repo_root):
         ok(f"Patched worktree {module} to build glibc_compat.cpp into lib{target}.so.")
 
 
+def patch_worktree_fix_jvm_equivalence_test(worktree_path):
+    """
+    Patch JvmEquivalenceTest.java in the worktree so it finds its test kernels on Windows.
+
+    The v8.3.1 test turns a relative file path into a class name by replacing '/' only. Windows
+    paths use a backslash, so no class loads, the test compares 0 kernels and fails, and Maven stops
+    the SDK build. This replaces File.separatorChar instead. Tags without the test, or with
+    the fix, are left alone.
+    """
+    test_path = os.path.join(
+        worktree_path, "tornado-compiler", "tc-runtime", "src", "test", "java", "uk", "ac", "manchester",
+        "tornado", "tc", "runtime", "JvmEquivalenceTest.java"
+    )
+    if not os.path.isfile(test_path):
+        return
+
+    # newline="" keeps the checkout's line endings.
+    with open(test_path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+
+    old = """classes.relativize(f).toString().replace(".class", "").replace('/', '.')"""
+    new = """classes.relativize(f).toString().replace(".class", "").replace(java.io.File.separatorChar, '.')"""
+    if old not in src:
+        return
+
+    with open(test_path, "w", encoding="utf-8", newline="") as f:
+        f.write(src.replace(old, new))
+    ok("Patched worktree JvmEquivalenceTest.java to load its test kernels on Windows.")
+
+
 def patch_worktree_skip_executables(worktree_path):
     """
     Neutralise the places where the tagged bin/compile launches native
@@ -884,7 +923,7 @@ def validate_sdk(archive_path, jdk_home, skip_windows_executables=False, test_hy
 
         # Locate the examples JAR (name includes version, e.g. tornado-examples-4.0.0.jar)
         examples_jars = glob.glob(
-            os.path.join(tornado_home, "share", "java", "tornado", "tornado-examples-*.jar")
+            os.path.join(tornado_home, "share", "java", "tornado-misc", "tornado-examples-*.jar")
         )
         if not examples_jars:
             warn(f"  tornado-examples JAR not found in {basename} — skipping")
@@ -978,7 +1017,7 @@ def validate_sdk(archive_path, jdk_home, skip_windows_executables=False, test_hy
         if tornado_test_cmd is not None:
             for test_class in (
                 "uk.ac.manchester.tornado.unittests.cublas.TestCuBlas",
-                "uk.ac.manchester.tornado.unittests.cudnn.TestCuDnn",
+                "uk.ac.manchester.tornado.unittests.dnn.TestCuDnn",
                 "uk.ac.manchester.tornado.unittests.cufft.TestCuFft",
             ):
                 checks.append(
@@ -1098,6 +1137,14 @@ def parse_args():
             "the tornado.exe smoke checks."
         ),
     )
+    parser.add_argument(
+        "--hip",
+        action="store_true",
+        help=(
+            "Build only the HIP SDKs (BUILDS['<platform>-hip']) instead of the "
+            "platform's usual ones. Needs ROCm on the build machine (ROCM_PATH)."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -1182,7 +1229,14 @@ def main():
         error("No JDK homes could be resolved. Nothing to build.")
         sys.exit(1)
 
-    backends_for_platform = BUILDS.get(f"{current_platform}-{arch}", BUILDS[current_platform])
+    if args.hip:
+        hip_key = f"{current_platform}-hip"
+        if hip_key not in BUILDS:
+            error(f"--hip: no HIP SDKs are built on {current_platform}.")
+            sys.exit(1)
+        backends_for_platform = BUILDS[hip_key]
+    else:
+        backends_for_platform = BUILDS.get(f"{current_platform}-{arch}", BUILDS[current_platform])
     info(f"Backends : {', '.join(backends_for_platform)}")
     results = []  # list of (label, success)
 
@@ -1198,6 +1252,7 @@ def main():
 
         if current_platform == "windows":
             patch_worktree_fix_cutlass(worktree_path)
+            patch_worktree_fix_jvm_equivalence_test(worktree_path)
 
         if skip_win_exe:
             patch_worktree_skip_executables(worktree_path)

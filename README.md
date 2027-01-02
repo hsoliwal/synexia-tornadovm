@@ -127,7 +127,7 @@ with tests skipped proves no test pass. Use the [component map](docs/COMPONENT_G
 
 ## Write Java. Run on GPUs. Fast.
 
-TornadoVM is a GPU programming framework for Java that works with JDK 21+ (currently JDK 21, JDK 25, JDK 26, and JDK 27). It JIT-compiles Java bytecode into **NVIDIA CUDA, OpenCL C, and Apple Metal (MSL)** at runtime, so your existing Java code runs on **NVIDIA GPUs (via CUDA)**, AMD, Intel, and Apple Silicon GPUs, integrated GPUs, and multi-core CPUs. On NVIDIA hardware it goes further: beyond generating CUDA, TornadoVM now calls straight into the **NVIDIA library ecosystem — cuBLAS, cuFFT, cuDNN — and exposes Tensor Core `mma.sync` instructions from pure Java**. No CUDA C. No JNI bindings to maintain. No native toolchain in your application.
+TornadoVM is a GPU programming framework for Java that works with JDK 21+ (currently JDK 21-27). It JIT-compiles Java bytecode into **NVIDIA CUDA, AMD HIP, OpenCL C, and Apple Metal (MSL)** at runtime, so your existing Java code runs on **NVIDIA GPUs (via CUDA)**, **AMD GPUs (via HIP, experimental)**, Intel, and Apple Silicon GPUs, integrated GPUs, and multi-core CPUs. 
 
 [![Build & Test](https://github.com/beehive-lab/TornadoVM/actions/workflows/build-test.yml/badge.svg)](https://github.com/beehive-lab/TornadoVM/actions/workflows/build-test.yml)
 [![Tornado API](https://img.shields.io/maven-central/v/io.github.beehive-lab/tornado-api?logo=apache-maven&color=blue&label=Tornado%20API)](https://central.sonatype.com/artifact/io.github.beehive-lab/tornado-api)
@@ -135,7 +135,7 @@ TornadoVM is a GPU programming framework for Java that works with JDK 21+ (curre
 [![Docs](https://img.shields.io/badge/docs-readthedocs-blue)](https://tornadovm.readthedocs.io/en/latest/)
 [![Slack](https://img.shields.io/badge/chat-Slack-4A154B?logo=slack)](https://join.slack.com/t/tornadovmcommunity/shared_invite/zt-3ai2wyqva-bKz~cQRFlaJ~ZnPrbkwIEw)
 
-**Latest release:** TornadoVM 8.1.0 (JDK 21 - JDK 27) — native **NVIDIA library integration** (cuBLAS / cuFFT / cuDNN) and Tensor Core intrinsics, plus a native **Apple Metal backend** for Apple Silicon. [Changelog](https://tornadovm.readthedocs.io/en/latest/CHANGELOG.html) · [Website](https://www.tornadovm.org) · [Documentation](https://tornadovm.readthedocs.io/en/latest/)
+**Latest release:** TornadoVM 8.3.1 (JDK 21 - JDK 27) — native **NVIDIA library integration** (cuBLAS / cuFFT / cuDNN) and Tensor Core intrinsics, plus a native **Apple Metal backend** for Apple Silicon. [Changelog](https://tornadovm.readthedocs.io/en/latest/CHANGELOG.html) · [Website](https://www.tornadovm.org) · [Documentation](https://tornadovm.readthedocs.io/en/latest/)
 
 
 ---
@@ -271,11 +271,27 @@ Library bindings are discovered via Java `ServiceLoader` — implement `TornadoL
 
 ---
 
+## Fast start-up: Project Leyden and GraalVM native image
+
+TornadoVM's compiler, TC is writen in modern Java, so
+applications can use a **Project Leyden AOT cache** (JDK 25+), **AppCDS**, or be built into a
+**GraalVM native image** (GraalVM for JDK 25+). Saxpy on an RTX 4090 starts in about 0.3 s from
+an AOT cache or as a native image with only the CUDA backend loaded, instead of 0.6 s.
+
+```bash
+tornado --aotCache app.aot --classpath app.jar com.example.Main   # Leyden: the first run writes the cache
+tornado-native-image -cp app.jar -o app com.example.Main          # GraalVM native image: ./app
+```
+
+Commands, JDK requirements and measurements: [LEYDEN_GRAALVM_NATIVE_IMAGE.md](LEYDEN_GRAALVM_NATIVE_IMAGE.md).
+
+---
+
 ## What people build with it
 
 | Project | What it shows |
 |---|---|
-| 🦙 [**GPULlama3.java**](https://github.com/beehive-lab/GPULlama3.java) | LLM inference (Llama 3, Qwen 3, Mistral, Phi-3, Granite, DeepSeek distills) in pure Java — **117 tok/s on an RTX 5090**, official GPU engine for [LangChain4j](https://docs.langchain4j.dev/integrations/language-models/gpullama3-java) and [Quarkus](https://docs.quarkiverse.io/quarkus-langchain4j/dev/gpullama3-chat-model.html) |
+| 🦙 [**jitllm**](https://github.com/beehive-lab/jitllm) | LLM inference (Llama 3, Qwen 3, Mistral, Phi-3, Granite, DeepSeek distills) in pure Java — **117 tok/s on an RTX 5090**, official GPU engine for [LangChain4j](https://docs.langchain4j.dev/integrations/language-models/jitllm/) and [Quarkus](https://docs.quarkiverse.io/quarkus-langchain4j/dev/jitllm-chat-model.html) |
 | 🔆 [**TornadoVM-Ray-Tracer**](https://github.com/Vinhixus/TornadoVM-Ray-Tracer) | Real-time ray tracing in Java, interactive frame rates on consumer GPUs |
 | 📷 [**kfusion-tornadovm**](https://github.com/beehive-lab/kfusion-tornadovm) | KinectFusion 3D reconstruction — a full computer-vision pipeline on integrated and discrete GPUs |
 | 📷 Gaia Mission (ESA) | High-performance algorithms for space exploration at the European Space Agency use TornadoVM |
@@ -291,8 +307,8 @@ TornadoVM is used to accelerate machine learning and deep learning, computer vis
 
 ### Prerequisites
 
-- **JDK 21** (or GraalVM based on JDK 21) — `JAVA_HOME` must point to it
-- GCC/G++ ≥ 13, plus the driver for your target (OpenCL runtime, CUDA Toolkit, or macOS for Metal)
+- min **JDK 21** — `JAVA_HOME` must point to it
+- GCC/G++ ≥ 13, plus the driver for your target (OpenCL runtime, CUDA Toolkit, ROCm for HIP, or macOS for Metal)
 - For the NVIDIA library tasks (cuBLAS / cuFFT / cuDNN): the **CUDA Toolkit** with the corresponding libraries; for cuDF, RAPIDS libcudf (see `tornado-native-libs/tornado-cudf/README.md`); on systems with multiple toolkits, `/usr/local/cuda` (or `$CUDA_PATH`) is preferred
 
 ### Install via SDKMAN!
@@ -305,10 +321,10 @@ Pick a backend-specific build if you prefer a smaller install. Candidate version
 
 | Backend | SDKMAN! version | Targets |
 |---|---|---|
-| OpenCL *(default)* | `8.1.0-opencl` | NVIDIA / AMD / Intel GPUs, multi-core CPUs, FPGAs |
-| CUDA | `8.1.0-cuda` | **NVIDIA GPUs (CUDA) — codegen, Tensor Cores, cuBLAS/cuFFT/cuDNN/cuDF library tasks** |
-| Metal 🆕 | `8.1.0-metal` | Apple Silicon GPUs (M1–M4), natively via MSL |
-| All backends | `8.1.0-full` | Everything above |
+| OpenCL *(default)* | `8.3.1-opencl` | NVIDIA / AMD / Intel GPUs, multi-core CPUs, FPGAs |
+| CUDA | `8.3.1-cuda` | **NVIDIA GPUs (CUDA) — codegen, Tensor Cores, cuBLAS/cuFFT/cuDNN/cuDF library tasks** |
+| Metal 🆕 | `8.3.1-metal` | Apple Silicon GPUs (M1–M4), natively via MSL |
+| HIP | `8.3.1-hip` | AMD GPUs on Linux x64 (ROCm 7) |
 
 Binaries are also on the [official website](https://www.tornadovm.org/downloads). For [Docker](https://github.com/beehive-lab/docker-tornado#docker-for-tornadovm) and [AWS (CPUs/GPUs)](https://tornadovm.readthedocs.io/en/latest/cloud.html) see the linked guides.
 
@@ -323,12 +339,12 @@ tornado --devices
 ```bash
 # Unix (Linux/macOS)
 java @$TORNADOVM_HOME/tornado-argfile \
-  -cp $TORNADOVM_HOME/share/java/tornado/tornado-examples-8.1.0.jar \
+  -cp $TORNADOVM_HOME/share/java/tornado-misc/tornado-examples-8.3.1.jar \
   uk.ac.manchester.tornado.examples.compute.MatrixVectorRowMajor
 
 # Windows 10+
 java @%TORNADOVM_HOME%\tornado-argfile ^
-  -cp %TORNADOVM_HOME%\share\java\tornado\tornado-examples-8.1.0.jar ^
+  -cp %TORNADOVM_HOME%\share\java\tornado-misc\tornado-examples-8.3.1.jar ^
   uk.ac.manchester.tornado.examples.compute.MatrixVectorRowMajor
 ```
 
@@ -345,27 +361,27 @@ Maven Central coordinates are per-JDK — pin the `-jdk21` / `-jdk22plus` versio
   <dependency>
     <groupId>io.github.beehive-lab</groupId>
     <artifactId>tornado-api</artifactId>
-    <version>8.1.0-jdk21</version>
+    <version>8.3.1-jdk21</version>
   </dependency>
   <dependency>
     <groupId>io.github.beehive-lab</groupId>
     <artifactId>tornado-runtime</artifactId>
-    <version>8.1.0-jdk21</version>
+    <version>8.3.1-jdk21</version>
   </dependency>
-  <!-- One or more backends: tornado-drivers-opencl, tornado-drivers-metal, tornado-drivers-cuda -->
+  <!-- One or more backends: tornado-drivers-opencl, tornado-drivers-metal, tornado-drivers-cuda, tornado-drivers-hip -->
   <dependency>
     <groupId>io.github.beehive-lab</groupId>
     <artifactId>tornado-drivers-opencl</artifactId>
-    <version>8.1.0-jdk21</version>
+    <version>8.3.1-jdk21</version>
   </dependency>
 </dependencies>
 ```
 
-**No SDK needed.** Every backend binds its native library (OpenCL, Metal, CUDA driver) through `java.lang.foreign`, so these jars are a complete runtime on the plain classpath. `tornado-drivers-opencl` and `tornado-drivers-metal` are on Maven Central from the release after 8.0.0. The JVM flags:
+**No SDK needed.** Every backend binds its native library (OpenCL, Metal, CUDA driver, ROCm HIP runtime) through `java.lang.foreign`, so these jars are a complete runtime on the plain classpath. `tornado-drivers-opencl` and `tornado-drivers-metal` are on Maven Central from the release after 8.0.0; `tornado-drivers-hip` from the release after 8.2.0 (it needs ROCm installed, but not the TornadoVM SDK). The JVM flags:
 
 - `--enable-native-access=ALL-UNNAMED`: silences the restricted-method warning.
 - `--enable-preview`: `-jdk21` artifacts only.
-- `-Dtornado.enabled.backends=opencl|metal|cuda`: picks a backend when several are on the classpath.
+- `-Dtornado.enabled.backends=opencl|metal|cuda|hip`: picks a backend when several are on the classpath.
 
 Settings and code-cache dumps go to `$TORNADOVM_HOME` if set, otherwise `~/.tornadovm` (override with `-Dtornado.home=...`).
 
@@ -373,8 +389,8 @@ The same with [JBang](https://www.jbang.dev):
 
 ```java
 //JAVA 25
-//DEPS io.github.beehive-lab:tornado-runtime:8.1.0-jdk22plus
-//DEPS io.github.beehive-lab:tornado-drivers-opencl:8.1.0-jdk22plus
+//DEPS io.github.beehive-lab:tornado-runtime:8.3.1-jdk22plus
+//DEPS io.github.beehive-lab:tornado-drivers-opencl:8.3.1-jdk22plus
 //RUNTIME_OPTIONS --enable-native-access=ALL-UNNAMED
 ```
 
@@ -399,7 +415,7 @@ On NVIDIA hardware TornadoVM JIT-compiles your Java kernels to **CUDA PTX** and 
 <details>
 <summary><b>What's the licensing situation for commercial use?</b></summary>
 
-The parts your application links against — **Tornado-API** and all the modules you code with — are **Apache 2.0**. The runtime and drivers are **GPLv2 with Classpath Exception**, the same license as OpenJDK itself: it does not impose copyleft obligations on your application, exactly as running on OpenJDK doesn't. Full per-module breakdown [below](#licenses-per-module).
+All of TornadoVM — the API, runtime, compiler and drivers — is licensed under **Apache 2.0**, so it can be used freely in commercial and open-source applications. See [License](#license).
 </details>
 
 <details>
@@ -411,7 +427,7 @@ No. TornadoVM is a plug-in to your existing OpenJDK or GraalVM installation. It 
 <details>
 <summary><b>Which hardware is supported?</b></summary>
 
-Multi-core CPUs; dedicated GPUs from NVIDIA, AMD, and Intel; and integrated GPUs (Apple Silicon M1–M4, Intel HD Graphics, ARM Mali). Backends can be installed individually or together, and tasks can migrate between devices at runtime. NVIDIA GPUs can be driven either through the **CUDA** backend (with the library and Tensor Core features above) or through the OpenCL backend.
+Multi-core CPUs; dedicated GPUs from NVIDIA, AMD, and Intel; and integrated GPUs (Apple Silicon M1–M4, Intel HD Graphics, ARM Mali). Backends can be installed individually or together, and tasks can migrate between devices at runtime. NVIDIA GPUs can be driven either through the **CUDA** backend (with the library and Tensor Core features above) or through the OpenCL backend. AMD GPUs can be driven through the **HIP** backend (HIP C++ compiled by hipRTC; build from source with `make BACKEND=hip`) or through the OpenCL backend.
 </details>
 
 <details>
@@ -454,14 +470,9 @@ If you use **TornadoVM ≥ 0.2** in research, please cite:
 
 For **Tornado 0.1** (initial release), cite [Clarkson et al., ManLang '18](https://doi.org/10.1145/3237009.3237016).
 
-## Licenses per module
+## License
 
-Link the **Tornado-API** (Apache 2.0) into your application.
-
-| Modules | License |
-|---|---|
-| Tornado-API, Tornado-Assembly, Tornado-scripts, Tornado-Annotation, Tornado-Unittests, Tornado-Benchmarks, Tornado-Examples, Tornado-Matrices, Tornado-Drivers-OpenCL-Headers | [Apache 2.0](LICENSE_APACHE2) |
-| Tornado-Runtime, Tornado-Drivers | [GPLv2 with Classpath Exception](LICENSE_GPLv2CE) |
+TornadoVM is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components and their licences, including code compiled into the native libraries, are listed at the end of [LICENSE](LICENSE).
 
 ## Acknowledgments
 

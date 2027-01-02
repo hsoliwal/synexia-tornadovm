@@ -5,7 +5,7 @@
     <parent>
         <groupId>io.github.beehive-lab</groupId>
         <artifactId>tornado</artifactId>
-        <version>8.1.0</version>
+        <version>8.3.1</version>
     </parent>
     <artifactId>tornado-drivers</artifactId>
     <name>tornado-drivers</name>
@@ -49,6 +49,16 @@
             </activation>
             <modules>
                 <module>cuda</module>
+            </modules>
+        </profile>
+
+        <profile>
+            <id>hip-backend</id>
+            <activation>
+                <activeByDefault>false</activeByDefault>
+            </activation>
+            <modules>
+                <module>hip</module>
             </modules>
         </profile>
     </profiles>

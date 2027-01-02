@@ -23,7 +23,6 @@ package uk.ac.manchester.tornado.drivers.metal.mm;
 import static uk.ac.manchester.tornado.api.exceptions.TornadoInternalError.shouldNotReachHere;
 import static uk.ac.manchester.tornado.api.exceptions.TornadoInternalError.unimplemented;
 import static uk.ac.manchester.tornado.runtime.TornadoCoreRuntime.getVMConfig;
-import static uk.ac.manchester.tornado.runtime.common.TornadoOptions.DEBUG;
 
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
@@ -37,6 +36,7 @@ import uk.ac.manchester.tornado.api.exceptions.TornadoOutOfMemoryException;
 import uk.ac.manchester.tornado.api.exceptions.TornadoRuntimeException;
 import uk.ac.manchester.tornado.api.internal.annotations.Vector;
 import uk.ac.manchester.tornado.api.memory.XPUBuffer;
+import uk.ac.manchester.tornado.api.options.DebugFlags;
 import uk.ac.manchester.tornado.api.types.arrays.ByteArray;
 import uk.ac.manchester.tornado.api.types.arrays.DoubleArray;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
@@ -86,7 +86,7 @@ public class MetalFieldBuffer implements XPUBuffer {
             final Field reflectedField = fields[index];
             final Class<?> type = reflectedField.getType();
 
-            if (DEBUG) {
+            if (DebugFlags.DEBUG.get()) {
                 logger.trace("field: name=%s, kind=%s, offset=%d", reflectedField.getName(), type.getName(), offsetOf(reflectedField));
             }
 
@@ -112,35 +112,35 @@ public class MetalFieldBuffer implements XPUBuffer {
                 }
             } else if (type == FloatArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((FloatArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((FloatArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Float.BYTES);
             } else if (type == ByteArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((ByteArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((ByteArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Byte.BYTES);
             } else if (type == DoubleArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((DoubleArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((DoubleArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Double.BYTES);
             } else if (type == IntArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((IntArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((IntArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Integer.BYTES);
             } else if (type == ShortArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((ShortArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((ShortArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Short.BYTES);
             } else if (type == LongArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((LongArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((LongArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Long.BYTES);
             } else if (type == HalfFloatArray.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((HalfFloatArray) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((HalfFloatArray) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Short.BYTES);
             } else if (type == Int8Array.class) {
                 Object objectFromField = TornadoUtils.getObjectFromField(reflectedField, object);
-                long size = ((Int8Array) objectFromField).getSegmentWithHeader().byteSize();
+                long size = ((Int8Array) objectFromField).getNumBytesOfSegment();
                 wrappedField = new MetalMemorySegmentWrapper(size, device, 0, access, Byte.BYTES);
             } else if (object.getClass().getAnnotation(Vector.class) != null) {
                 wrappedField = new MetalVectorWrapper(device, object, 0, access);
@@ -176,8 +176,6 @@ public class MetalFieldBuffer implements XPUBuffer {
         return false;
     }
 
-
-
     private static int offsetOf(Field field) {
         return FieldLayout.of(field.getDeclaringClass()).offset(field);
     }
@@ -188,7 +186,7 @@ public class MetalFieldBuffer implements XPUBuffer {
 
     @Override
     public void allocate(Object reference, long batchSize, Access access) throws TornadoOutOfMemoryException, TornadoMemoryException {
-        if (DEBUG) {
+        if (DebugFlags.DEBUG.get()) {
             logger.debug("object: object=0x%x, class=%s", reference.hashCode(), reference.getClass().getName());
         }
 
@@ -196,7 +194,7 @@ public class MetalFieldBuffer implements XPUBuffer {
         this.bufferOffset = 0;
         setBuffer(new XPUBufferWrapper(bufferId, bufferOffset));
 
-        if (DEBUG) {
+        if (DebugFlags.DEBUG.get()) {
             logger.debug("object: object=0x%x @ bufferId 0x%x", reference.hashCode(), bufferId);
         }
     }
@@ -216,9 +214,7 @@ public class MetalFieldBuffer implements XPUBuffer {
                 shouldNotReachHere("unable to write primitive to buffer: ", e.getMessage());
             }
         } else if (wrappedFields[index] != null) {
-            // A compressed reference: the field's copy relative to this object's, scaled (see FieldLayout).
-            long relativeOffset = wrappedFields[index].getBufferOffset() - this.bufferOffset;
-            buffer.putInt((int) (relativeOffset / FieldLayout.REFERENCE_SCALE));
+            FieldLayout.putReference(buffer, field, obj, wrappedFields[index].getBufferOffset() - this.bufferOffset);
         } else {
             unimplemented("field type %s", fieldType.getName());
         }
@@ -266,7 +262,7 @@ public class MetalFieldBuffer implements XPUBuffer {
             buffer.position(offsetOf(fields[0]));
             for (int i = 0; i < fields.length; i++) {
                 Field f = fields[i];
-                if (DEBUG) {
+                if (DebugFlags.DEBUG.get()) {
                     logger.trace("writing field: name=%s, offset=%d", f.getName(), offsetOf(f));
                 }
 
@@ -284,7 +280,7 @@ public class MetalFieldBuffer implements XPUBuffer {
 
             for (int i = 0; i < fields.length; i++) {
                 Field f = fields[i];
-                if (DEBUG) {
+                if (DebugFlags.DEBUG.get()) {
                     logger.trace("reading field: name=%s, offset=%d", f.getName(), offsetOf(f));
                 }
                 buffer.position(offsetOf(f));
@@ -323,6 +319,8 @@ public class MetalFieldBuffer implements XPUBuffer {
                 continue;
             }
 
+            // Each field's copy starts at a multiple of the reference scale from this object's copy.
+            bufferWrapper.bufferOffset = bufferOffset + FieldLayout.alignToReference(bufferWrapper.bufferOffset - bufferOffset);
             fieldBuffer.setBuffer(bufferWrapper);
         }
     }
@@ -443,7 +441,7 @@ public class MetalFieldBuffer implements XPUBuffer {
         long size = getObjectSize();
         for (FieldBuffer wrappedField : wrappedFields) {
             if (wrappedField != null) {
-                size += wrappedField.size();
+                size += FieldLayout.alignToReference(wrappedField.size());
             }
         }
         return size;

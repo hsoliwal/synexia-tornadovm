@@ -5,14 +5,21 @@
     <parent>
         <artifactId>tornado</artifactId>
         <groupId>io.github.beehive-lab</groupId>
-        <version>8.1.0</version>
+        <version>8.3.1</version>
     </parent>
     <description>TornadoVM API: A high-level programming interface for accelerating Java applications on heterogeneous hardware</description>
     <groupId>io.github.beehive-lab</groupId>
     <artifactId>tornado-api</artifactId>
-    <version>8.1.0</version>
+    <version>8.3.1</version>
     <name>tornado-api</name>
     <url>https://tornadovm.org</url>
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
     <licenses>
         <license>
             <name>Apache License, Version 2.0</name>

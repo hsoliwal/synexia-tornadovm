@@ -46,7 +46,8 @@ import uk.ac.manchester.tornado.api.internal.annotations.Vector;
 import uk.ac.manchester.tornado.api.memory.DeviceBufferState;
 import uk.ac.manchester.tornado.api.memory.TornadoMemoryProvider;
 import uk.ac.manchester.tornado.api.memory.XPUBuffer;
-import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
+import uk.ac.manchester.tornado.api.options.RuntimeFlags;
+import uk.ac.manchester.tornado.api.options.TaskFlags;
 import uk.ac.manchester.tornado.api.memory.NativeArrayLayouts;
 import uk.ac.manchester.tornado.drivers.common.TornadoBufferProvider;
 import uk.ac.manchester.tornado.drivers.opencl.OCLBackendImpl;
@@ -70,10 +71,10 @@ import uk.ac.manchester.tornado.drivers.opencl.mm.OCLShortArrayWrapper;
 import uk.ac.manchester.tornado.drivers.opencl.mm.OCLVectorWrapper;
 import uk.ac.manchester.tornado.runtime.TornadoCoreRuntime;
 import uk.ac.manchester.tornado.runtime.common.KernelStackFrame;
+import uk.ac.manchester.tornado.runtime.common.ProfilerActivation;
 import uk.ac.manchester.tornado.runtime.common.RuntimeUtilities;
 import uk.ac.manchester.tornado.runtime.common.TornadoInstalledCode;
 import uk.ac.manchester.tornado.runtime.common.TornadoLogger;
-import uk.ac.manchester.tornado.runtime.common.TornadoOptions;
 import uk.ac.manchester.tornado.runtime.common.TornadoSchedulingStrategy;
 import uk.ac.manchester.tornado.runtime.common.TornadoXPUDevice;
 import uk.ac.manchester.tornado.runtime.common.XPUDeviceBufferState;
@@ -172,8 +173,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
     }
 
     private void disableProfilerOptions() {
-        TornadoOptions.TORNADO_PROFILER_LOG = false;
-        TornadoOptions.TORNADO_PROFILER = false;
+        ProfilerActivation.disableFromApi();
     }
 
     @Override
@@ -196,7 +196,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
                 return TornadoSchedulingStrategy.PER_ACCELERATOR_ITERATION;
             }
             case CL_DEVICE_TYPE_CPU -> {
-                if (TornadoOptions.USE_BLOCK_SCHEDULER) {
+                if (TaskFlags.BLOCK_SCHEDULER.get()) {
                     return TornadoSchedulingStrategy.PER_CPU_BLOCK;
                 } else {
                     return TornadoSchedulingStrategy.PER_ACCELERATOR_ITERATION;
@@ -237,7 +237,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
         if (!task.shouldCompile() && deviceContext.isCached(executionPlanId, task.getId(), name)) {
             return deviceContext.getInstalledCode(executionPlanId, task.getId(), name);
         }
-        return TcKernels.compile(executable, tcTarget(), deviceContext, (entry, source) -> {
+        return TcKernels.compile(executable, tcTarget(), (entry, source) -> {
             // A kernel that turns contraction off (a strict plan, or one rounding to half: Java's HalfFloat
             // rounds after every operation) is built without the relaxed defaults, which let the NVIDIA and
             // Intel compilers drop exactly those roundings.
@@ -256,7 +256,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
         var d = getDeviceContext().getDevice();
         boolean fp16 = d.getDeviceExtensions().contains("cl_khr_fp16");
         // No warp width is assumed (sub-group sizes vary by vendor) and OpenCL 1.2 has no device-side enqueue.
-        return new TargetCaps(TargetCaps.Dialect.OPENCL, 0, d.isDeviceDoubleFPSupported(), fp16, (int) TornadoNativeArray.ARRAY_HEADER, d.getMaxThreadsPerBlock(),
+        return new TargetCaps(TargetCaps.Dialect.OPENCL, 0, d.isDeviceDoubleFPSupported(), fp16, d.getMaxThreadsPerBlock(),
                 (int) d.getDeviceLocalMemorySize(), 0, false, 0);
     }
 
@@ -504,8 +504,24 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
         final XPUBuffer buffer;
         TornadoInternalError.guarantee(deviceObjectState.isAtomicRegionPresent() || !deviceObjectState.hasObjectBuffer() || batchSize != 0, "A device memory leak might be occurring.");
         buffer = createDeviceBuffer(object.getClass(), object, (OCLDeviceContext) getDeviceContext(), batchSize, access);
+        try {
+            buffer.allocate(object, batchSize, access);
+        } catch (RuntimeException allocationFailure) {
+            try {
+                buffer.markAsFreeBuffer();
+                if (RuntimeFlags.DEALLOCATE_BUFFERS.get()) {
+                    buffer.deallocate();
+                }
+            } catch (RuntimeException cleanupFailure) {
+                allocationFailure.addSuppressed(cleanupFailure);
+            }
+            throw allocationFailure;
+        }
+        // The state takes the buffer only once it is allocated: a failed allocation (out of device
+        // memory) must not leave the state holding a buffer whose address is the unallocated sentinel.
+        // A retry of the plan would otherwise reuse it (a locked FIRST_EXECUTION input: a copy to
+        // address -1 that crashes the JVM in the driver) or stop at the guarantee above.
         deviceObjectState.setXPUBuffer(buffer);
-        buffer.allocate(object, batchSize, access);
         return buffer;
     }
 
@@ -534,7 +550,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
             return deallocatedSpace;
         }
         deviceBufferState.getXPUBuffer().markAsFreeBuffer();
-        if (TornadoOptions.isDeallocateBufferEnabled()) {
+        if (RuntimeFlags.DEALLOCATE_BUFFERS.get()) {
             deallocatedSpace = deviceBufferState.getXPUBuffer().deallocate();
         }
         deviceBufferState.setContents(false);
@@ -573,7 +589,7 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
      * non-null, so the profiler does not change the ordering of the read.
      */
     private static boolean returnCopyOutEvent(int[] events) {
-        return events != null || TornadoOptions.isProfilerEnabled();
+        return events != null || ProfilerActivation.isEnabled();
     }
 
     @Override
@@ -629,6 +645,35 @@ public class OCLTornadoDevice implements TornadoXPUDevice, TcTargetDevice, Torna
     @Override
     public int enqueueBarrier(long executionPlanId, int[] events) {
         return getDeviceContext().enqueueBarrier(executionPlanId, events);
+    }
+
+    @Override
+    public Object recordFence(long executionPlanId) {
+        if (getDeviceContext() instanceof OCLDeviceContext context) {
+            return context.recordFence(executionPlanId);
+        }
+        return TornadoXPUDevice.super.recordFence(executionPlanId);
+    }
+
+    @Override
+    public void waitFence(long executionPlanId, Object fence) {
+        if (fence instanceof Long handle && getDeviceContext() instanceof OCLDeviceContext context) {
+            context.waitFence(executionPlanId, handle);
+        }
+    }
+
+    @Override
+    public void awaitFence(Object fence) {
+        if (fence instanceof Long handle) {
+            OCLDeviceContext.awaitFence(handle);
+        }
+    }
+
+    @Override
+    public void releaseFence(Object fence) {
+        if (fence instanceof Long handle) {
+            OCLDeviceContext.releaseFence(handle);
+        }
     }
 
     @Override

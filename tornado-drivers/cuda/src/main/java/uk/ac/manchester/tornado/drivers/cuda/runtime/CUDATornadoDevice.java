@@ -48,12 +48,16 @@ import uk.ac.manchester.tornado.api.memory.DeviceBufferState;
 import uk.ac.manchester.tornado.api.memory.TornadoMemoryProvider;
 import uk.ac.manchester.tornado.api.memory.XPUBuffer;
 import uk.ac.manchester.tornado.api.memory.NativeArrayLayouts;
+import uk.ac.manchester.tornado.api.options.RuntimeFlags;
+import uk.ac.manchester.tornado.api.options.TaskFlags;
 import uk.ac.manchester.tornado.drivers.common.TornadoBufferProvider;
 import uk.ac.manchester.tornado.drivers.cuda.CUDABackendImpl;
 import uk.ac.manchester.tornado.drivers.common.tc.TcKernels;
 import uk.ac.manchester.tornado.drivers.common.tc.TcTargetDevice;
+import uk.ac.manchester.tornado.runtime.common.ProfilerActivation;
 import uk.ac.manchester.tornado.tc.ir.target.TargetCaps;
 import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
+import uk.ac.manchester.tornado.api.types.matrix.MatrixFragmentCaps;
 import uk.ac.manchester.tornado.drivers.cuda.CUDADevice;
 import uk.ac.manchester.tornado.drivers.cuda.CUDAProgram;
 import uk.ac.manchester.tornado.drivers.cuda.CUDACommandQueue;
@@ -80,7 +84,6 @@ import uk.ac.manchester.tornado.runtime.library.spi.TornadoNativeStreamSupport;
 import uk.ac.manchester.tornado.runtime.common.RuntimeUtilities;
 import uk.ac.manchester.tornado.runtime.common.TornadoInstalledCode;
 import uk.ac.manchester.tornado.runtime.common.TornadoLogger;
-import uk.ac.manchester.tornado.runtime.common.TornadoOptions;
 import uk.ac.manchester.tornado.runtime.common.TornadoSchedulingStrategy;
 import uk.ac.manchester.tornado.runtime.common.TornadoXPUDevice;
 import uk.ac.manchester.tornado.runtime.common.XPUDeviceBufferState;
@@ -136,6 +139,11 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
     }
 
     @Override
+    public void checkDeviceView(TornadoNativeArray view, Access access) {
+        CUDAExternalDeviceBuffer.validateBinding(view.deviceViewBinding(), getDeviceContext().getDeviceIndex(), access);
+    }
+
+    @Override
     public boolean isUnifiedMemorySupported() {
         // Not implemented yet. CUDA support needs hardware where the GPU shares memory with the
         // host (an integrated GPU or coherent CPU-GPU memory), not driver-managed page migration.
@@ -173,8 +181,7 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
     }
 
     private void disableProfilerOptions() {
-        TornadoOptions.TORNADO_PROFILER_LOG = false;
-        TornadoOptions.TORNADO_PROFILER = false;
+        ProfilerActivation.disableFromApi();
     }
 
     @Override
@@ -200,7 +207,7 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
                 return TornadoSchedulingStrategy.PER_ACCELERATOR_ITERATION;
             }
             case CL_DEVICE_TYPE_CPU -> {
-                if (TornadoOptions.USE_BLOCK_SCHEDULER) {
+                if (TaskFlags.BLOCK_SCHEDULER.get()) {
                     return TornadoSchedulingStrategy.PER_CPU_BLOCK;
                 } else {
                     return TornadoSchedulingStrategy.PER_ACCELERATOR_ITERATION;
@@ -241,19 +248,28 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
         if (!task.shouldCompile() && deviceContext.isCached(executionPlanId, task.getId(), name)) {
             return deviceContext.getInstalledCode(executionPlanId, task.getId(), name);
         }
-        return TcKernels.compile(executable, tcTarget(), deviceContext, (entry, source) -> deviceContext.installCode(executionPlanId, executable.meta(), task.getId(), entry, source));
+        return TcKernels.compile(executable, tcTarget(), (entry, source) -> deviceContext.installCode(executionPlanId, executable.meta(), task.getId(), entry, source));
+    }
+
+    /**
+     * {@inheritDoc} Matrix fragments run on the tensor cores from compute capability 8.0 (two mma.sync m16n8k16 per
+     * multiply), and portably before it or with {@code -Dtornado.fragment.portable=true}.
+     */
+    @Override
+    public MatrixFragmentCaps getMatrixFragmentCaps() {
+        return new MatrixFragmentCaps(32, 8, tcTarget().mma() && !MatrixFragmentCaps.portableForced());
     }
 
     /** What TC may use on this device, from the device's own queries (TC never queries devices itself). */
     @Override
     public TargetCaps tcTarget() {
         if (!(getDeviceContext().getDevice() instanceof CUDADevice d)) {
-            return TargetCaps.CUDA_SM89.withArrayHeaderBytes((int) TornadoNativeArray.ARRAY_HEADER);
+            return TargetCaps.CUDA_SM89;
         }
         int cc = d.getComputeCapabilityMajor() * 10 + d.getComputeCapabilityMinor();
         // fp64 on every CUDA device; native fp16 arithmetic from sm_53; device launches from sm_35.
         // Every NVIDIA GPU so far has 32-lane warps. The NVRTC version bounds the PTX ISA (FP8 MMA).
-        return new TargetCaps(TargetCaps.Dialect.CUDA, cc, true, cc >= 53, (int) TornadoNativeArray.ARRAY_HEADER, d.getMaxThreadsPerBlock(), (int) d.getDeviceLocalMemorySize(), 32,
+        return new TargetCaps(TargetCaps.Dialect.CUDA, cc, true, cc >= 53, d.getMaxThreadsPerBlock(), (int) d.getDeviceLocalMemorySize(), 32,
                 cc >= 35, Math.max(0, CUDAProgram.getNvrtcVersion()));
     }
 
@@ -419,7 +435,7 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
         } else if (!type.isPrimitive()) {
             // A device view stands for memory another library owns: borrow its address instead of
             // allocating, transferring or freeing anything (see CUDAExternalDeviceBuffer).
-            if (object instanceof TornadoNativeArray nativeArray && nativeArray.isCUDADeviceView()) {
+            if (object instanceof TornadoNativeArray nativeArray && nativeArray.isDeviceView()) {
                 return new CUDAExternalDeviceBuffer(deviceContext, nativeArray, access);
             }
             if (object instanceof AtomicInteger) {
@@ -506,11 +522,27 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
         final XPUBuffer buffer;
         TornadoInternalError.guarantee(deviceObjectState.isAtomicRegionPresent() || !deviceObjectState.hasObjectBuffer() || batchSize != 0, "A device memory leak might be occurring.");
         buffer = createDeviceBuffer(object.getClass(), object, (CUDADeviceContext) getDeviceContext(), batchSize, access);
-        deviceObjectState.setXPUBuffer(buffer);
         if (buffer instanceof CUDAMemorySegmentWrapper segmentWrapper && deviceObjectState instanceof XPUDeviceBufferState xpuState) {
             segmentWrapper.setTransferredEveryExecution(xpuState.isTransferredEveryExecution());
         }
-        buffer.allocate(object, batchSize, access);
+        try {
+            buffer.allocate(object, batchSize, access);
+        } catch (RuntimeException allocationFailure) {
+            try {
+                buffer.markAsFreeBuffer();
+                if (RuntimeFlags.DEALLOCATE_BUFFERS.get()) {
+                    buffer.deallocate();
+                }
+            } catch (RuntimeException cleanupFailure) {
+                allocationFailure.addSuppressed(cleanupFailure);
+            }
+            throw allocationFailure;
+        }
+        // The state takes the buffer only once it is allocated: a failed allocation (out of device
+        // memory) must not leave the state holding a buffer whose address is the unallocated sentinel.
+        // A retry of the plan would otherwise reuse it (a locked FIRST_EXECUTION input: a copy to
+        // address -1 that crashes the JVM in the driver) or stop at the guarantee above.
+        deviceObjectState.setXPUBuffer(buffer);
         return buffer;
     }
 
@@ -556,7 +588,7 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
             return deallocatedSpace;
         }
         deviceBufferState.getXPUBuffer().markAsFreeBuffer();
-        if (TornadoOptions.isDeallocateBufferEnabled()) {
+        if (RuntimeFlags.DEALLOCATE_BUFFERS.get()) {
             deallocatedSpace = deviceBufferState.getXPUBuffer().deallocate();
         }
         deviceBufferState.setContents(false);
@@ -595,7 +627,7 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
      * non-null, so the profiler does not change the ordering of the read.
      */
     private static boolean returnCopyOutEvent(int[] events) {
-        return events != null || TornadoOptions.isProfilerEnabled();
+        return events != null || ProfilerActivation.isEnabled();
     }
 
     @Override
@@ -651,6 +683,35 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
     @Override
     public int enqueueBarrier(long executionPlanId, int[] events) {
         return getDeviceContext().enqueueBarrier(executionPlanId, events);
+    }
+
+    @Override
+    public Object recordFence(long executionPlanId) {
+        if (getDeviceContext() instanceof CUDADeviceContext context) {
+            return context.recordFence(executionPlanId);
+        }
+        return TornadoXPUDevice.super.recordFence(executionPlanId);
+    }
+
+    @Override
+    public void waitFence(long executionPlanId, Object fence) {
+        if (fence instanceof Long handle && getDeviceContext() instanceof CUDADeviceContext context) {
+            context.waitFence(executionPlanId, handle);
+        }
+    }
+
+    @Override
+    public void awaitFence(Object fence) {
+        if (fence instanceof Long handle) {
+            CUDADeviceContext.awaitFence(handle);
+        }
+    }
+
+    @Override
+    public void releaseFence(Object fence) {
+        if (fence instanceof Long handle) {
+            CUDADeviceContext.releaseFence(handle);
+        }
     }
 
     @Override
@@ -718,6 +779,11 @@ public class CUDATornadoDevice implements TornadoXPUDevice, TornadoNativeStreamS
     @Override
     public int launchExecutionGraph(long executionPlanId, long executionGraphHandle) {
         return getDeviceContext().launchExecutionGraph(executionPlanId, executionGraphHandle);
+    }
+
+    @Override
+    public int launchExecutionGraph(long executionPlanId, long executionGraphHandle, boolean waitForCompletion) {
+        return getDeviceContext().launchExecutionGraph(executionPlanId, executionGraphHandle, waitForCompletion);
     }
 
     @Override

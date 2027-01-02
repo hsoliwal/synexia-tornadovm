@@ -32,9 +32,10 @@ Run build commands from the repository root.
 | --- | --- | --- |
 | OpenCL | `BACKEND=opencl` | An OpenCL implementation/driver for the selected device |
 | CUDA | `BACKEND=cuda` | NVIDIA driver and CUDA Toolkit, including NVRTC |
+| HIP | `BACKEND=hip` | AMD GPU driver and ROCm |
 | Metal | `BACKEND=metal` | macOS/Apple Silicon toolchain and runtime |
 
-The Makefile accepts `opencl`, `cuda` and `metal`; it rejects an empty or
+The Makefile accepts `opencl`, `cuda`, `hip` and `metal`; it rejects an empty or
 unknown backend. Prefer a single backend while qualifying a backend-specific
 change so tests cannot quietly exercise a different installed backend.
 
@@ -125,7 +126,8 @@ tornado --jvm="-Xmx8g -Dtornado.debug=true" -cp app.jar Main
 ```
 
 Replace `app.jar` and `Main` with your application. The wrapper supplies the
-SDK module paths, native library paths, exports and JDK-specific flags.
+SDK module paths, exports and JDK-specific flags. TornadoVM loads the native
+libraries it ships from the SDK's `lib/`, next to `share/java/tornado`.
 
 For an IDE or direct Java launch, generate the argfile for the current JDK:
 
@@ -193,11 +195,10 @@ check the backend, driver/toolkit and library paths. Preserve the first failing
 command and log rather than reporting a later build or a different device as a
 pass.
 
-The [README license map](README.md#licenses-per-module),
-[Apache-2.0 text](LICENSE_APACHE2), [GPLv2 with Classpath Exception text](LICENSE_GPLv2CE)
-and per-file notices remain authoritative for their respective material. Read
+The [README license section](README.md#license), the [Apache-2.0 text and
+third-party list](LICENSE), [NOTICE](NOTICE) and per-file notices remain authoritative for their respective material. Read
 the [M3/Synexia provenance notice](M3-SYNEXIA-RIGHTS.md) for first-party additions;
-a fork does not relicense upstream runtime/driver code.
+a fork does not relicense upstream code.
 
 Include the commit, JDK, OS/architecture, backend, GPU/driver, SDK path, commands
 and exact test scope with a result. No build, device tests, benchmarks or

@@ -313,6 +313,8 @@ public final class HostTaskGraphTest {
         expect(UnsupportedOperationException.class,
                 () -> graph.task("device-view", values -> effects[0]++, IntArray.cudaDeviceView(3)));
         expect(UnsupportedOperationException.class,
+                () -> graph.task("general-device-view", values -> effects[0]++, IntArray.deviceView(3)));
+        expect(UnsupportedOperationException.class,
                 () -> graph.prebuiltTask("prebuilt", "kernel", "missing.cl", new AccessorParameters(0)));
         expect(UnsupportedOperationException.class,
                 () -> graph.addTask(TaskPackage.createPrebuiltTask("prebuilt-package", "kernel", "missing.cl", new AccessorParameters(0))));
@@ -326,6 +328,8 @@ public final class HostTaskGraphTest {
     private static void refuseTransfers() throws Throwable {
         int[] output = { 0 };
         TaskGraph graph = host("transfers").task("increment", HostTaskGraphTest::increment, output);
+        ImmutableTaskGraph producer = host("producer").task("increment", HostTaskGraphTest::increment, output).snapshot();
+        expect(UnsupportedOperationException.class, () -> graph.consumeFromDevice(producer, output));
         for (int mode : new int[] { DataTransferMode.FIRST_EXECUTION, DataTransferMode.EVERY_EXECUTION, DataTransferMode.UNDER_DEMAND }) {
             expect(UnsupportedOperationException.class, () -> graph.transferToDevice(mode, output));
             expect(UnsupportedOperationException.class, () -> graph.transferToHost(mode, output));
@@ -430,6 +434,7 @@ public final class HostTaskGraphTest {
         TaskGraph graph = host("cuda-unbind").task("ordinary", HostTaskGraphTest::increment, output);
         try (TornadoExecutionPlan plan = new TornadoExecutionPlan(graph.snapshot())) {
             expect(UnsupportedOperationException.class, () -> plan.unbindCUDADeviceBuffer(view));
+            expect(UnsupportedOperationException.class, () -> plan.unbindDeviceBuffer(view));
             check(view.cudaDeviceViewBinding().logicalLength() == 2, "refused unbind does not alter device-view metadata");
             equal(new int[] { 0 }, output, "refused unbind performs no host work");
         }

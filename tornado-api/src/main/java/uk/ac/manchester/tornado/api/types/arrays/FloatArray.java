@@ -22,12 +22,13 @@ import uk.ac.manchester.tornado.api.internal.annotations.SegmentElementSize;
 import uk.ac.manchester.tornado.api.types.vectors.Float4;
 
 import uk.ac.manchester.tornado.api.memory.CUDADeviceViewBinding;
+import uk.ac.manchester.tornado.api.memory.DeviceViewBinding;
 
 import java.lang.foreign.MemorySegment;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
 
-import static java.lang.foreign.ValueLayout.JAVA_LONG;
+import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 
 /**
  * This class represents an array of floats stored in native memory. The float data is stored in a {@link MemorySegment}, which represents a contiguous region of off-heap memory. The class also
@@ -39,10 +40,6 @@ public final class FloatArray extends TornadoNativeArray {
     private TornadoMemorySegment segment;
 
     private long numberOfElements;
-
-    private int arrayHeaderSize;
-
-    private int baseIndex;
 
     private long segmentByteSize;
 
@@ -65,30 +62,23 @@ public final class FloatArray extends TornadoNativeArray {
      */
     public FloatArray(long numberOfElements) {
         this.numberOfElements = checkNumElements(numberOfElements);
-        arrayHeaderSize = (int) TornadoNativeArray.ARRAY_HEADER;
-        baseIndex = arrayHeaderSize / FLOAT_BYTES;
-        segmentByteSize = (long) numberOfElements * FLOAT_BYTES + arrayHeaderSize;
-        segment = new TornadoMemorySegment(segmentByteSize, numberOfElements);
+        segmentByteSize = (long) numberOfElements * FLOAT_BYTES;
+        segment = new TornadoMemorySegment(segmentByteSize);
     }
 
     /**
      * Constructs a new instance of the {@link FloatArray} by wrapping an existing {@link MemorySegment} without copying its contents.
      *
      * @param existingSegment
-     *         The {@link MemorySegment} containing *both* the off-heap float *header* and *data*.
+     *         The {@link MemorySegment} holding the elements, element 0 at offset 0.
      */
     private FloatArray(MemorySegment existingSegment) {
-        this.arrayHeaderSize = (int) TornadoNativeArray.ARRAY_HEADER;
-        this.baseIndex = arrayHeaderSize / FLOAT_BYTES;
-
         // Calculate number of elements from segment size
-        long dataSize = existingSegment.byteSize() - arrayHeaderSize;
+        long dataSize = existingSegment.byteSize();
         this.numberOfElements = toNumElements(dataSize, FLOAT_BYTES);
-
-        // Set up the segment and initialize header
+        // The segment holds the elements only, and is not written to
         this.segmentByteSize = existingSegment.byteSize();
         this.segment = new TornadoMemorySegment(existingSegment);
-        this.segment.getSegment().setAtIndex(JAVA_LONG, 0, numberOfElements);
     }
 
     /**
@@ -110,9 +100,8 @@ public final class FloatArray extends TornadoNativeArray {
      */
     private static FloatArray createSegment(float[] values) {
         FloatArray array = new FloatArray(values.length);
-        for (int i = 0; i < values.length; i++) {
-            array.set(i, values[i]);
-        }
+        // one bulk copy rather than a bounds-checked store per element
+        MemorySegment.copy(values, 0, array.getSegment(), JAVA_FLOAT, 0, values.length);
         return array;
     }
 
@@ -149,19 +138,20 @@ public final class FloatArray extends TornadoNativeArray {
         long byteSize = segment.byteSize();
         long numElements = toNumElements(byteSize, FLOAT_BYTES);
         FloatArray floatArray = new FloatArray(numElements);
-        MemorySegment.copy(segment, 0, floatArray.segment.getSegment(), (long) floatArray.baseIndex * FLOAT_BYTES, byteSize);
+        MemorySegment.copy(segment, 0, floatArray.segment.getSegment(), 0, byteSize);
         return floatArray;
     }
 
     /**
-     * Creates a new instance of the {@link FloatArray} class by wrapping an existing {@link MemorySegment} without copying its contents.
+     * Wraps {@code segment} without copying it or writing to it: element 0 is byte 0, and the length is the
+     * segment's size in elements. The segment must outlive the array.
      *
-     * @param segment
-     *         The {@link MemorySegment} containing *both* the off-heap float *header* and *data*.
-     * @return A new {@link FloatArray} instance that wraps the given segment.
+     * @throws IllegalArgumentException
+     *         if the segment is not native, is not aligned to the element size, or is not a whole number of
+     *         elements
      */
-    public static FloatArray fromSegmentShallow(MemorySegment segment) {
-        return new FloatArray(segment);
+    public static FloatArray wrap(MemorySegment segment) {
+        return new FloatArray(checkWrappable(segment, FLOAT_BYTES));
     }
 
     /**
@@ -217,9 +207,8 @@ public final class FloatArray extends TornadoNativeArray {
      */
     public float[] toHeapArray() {
         float[] outputArray = new float[getSize()];
-        for (int i = 0; i < getSize(); i++) {
-            outputArray[i] = get(i);
-        }
+        // one bulk copy rather than a bounds-checked load per element
+        MemorySegment.copy(getSegment(), JAVA_FLOAT, 0, outputArray, 0, outputArray.length);
         return outputArray;
     }
 
@@ -232,7 +221,7 @@ public final class FloatArray extends TornadoNativeArray {
      *         The float value to store at the specified index.
      */
     public void set(int index, float value) {
-        segment.setAtIndex(index, value, baseIndex);
+        segment.setAtIndex(index, value);
     }
 
     /**
@@ -244,7 +233,7 @@ public final class FloatArray extends TornadoNativeArray {
      *         The float value to store at the specified index.
      */
     public void set(long index, float value) {
-        segment.setAtIndex(index, value, baseIndex);
+        segment.setAtIndex(index, value);
     }
 
     /**
@@ -255,7 +244,7 @@ public final class FloatArray extends TornadoNativeArray {
      * @return
      */
     public float get(int index) {
-        return segment.getFloatAtIndex(index, baseIndex);
+        return segment.getFloatAtIndex(index);
     }
 
     /**
@@ -272,6 +261,28 @@ public final class FloatArray extends TornadoNativeArray {
     }
 
     /**
+     * Sets four consecutive float values starting at the specified element index from a {@link Float4}. On
+     * backends with vector stores this maps to a single 16-byte store, so {@code index} must be a multiple of 4.
+     *
+     * @param index
+     *         The element index of the first lane; must be a multiple of 4.
+     * @param value
+     *         The values for elements {@code index} to {@code index + 3}.
+     * @throws IllegalArgumentException
+     *         if {@code index} is not a multiple of 4.
+     */
+    public void setFloat4(int index, Float4 value) {
+        // The GPU backends compile this to one 16-byte store, which faults on a misaligned index: fail here too.
+        if (index % 4 != 0) {
+            throw new IllegalArgumentException("setFloat4 index must be a multiple of 4, got " + index);
+        }
+        set(index, value.getX());
+        set(index + 1, value.getY());
+        set(index + 2, value.getZ());
+        set(index + 3, value.getW());
+    }
+
+    /**
      * Gets the float value stored at the specified index of the {@link FloatArray} instance.
      *
      * @param index
@@ -279,7 +290,7 @@ public final class FloatArray extends TornadoNativeArray {
      * @return
      */
     public float get(long index) {
-        return segment.getFloatAtIndex(index, baseIndex);
+        return segment.getFloatAtIndex(index);
     }
 
     /**
@@ -303,10 +314,10 @@ public final class FloatArray extends TornadoNativeArray {
      */
     public void init(float value) {
         if (Float.floatToRawIntBits(value) == 0) {
-            segment.fill(baseIndex, numberOfElements, FLOAT_BYTES, (byte) 0);
+            segment.fill(numberOfElements, FLOAT_BYTES, (byte) 0);
         } else if (numberOfElements > 0) {
-            segment.setAtIndex(0L, value, baseIndex);
-            segment.replicateFirstElement(baseIndex, numberOfElements, FLOAT_BYTES);
+            segment.setAtIndex(0L, value);
+            segment.replicateFirstElement(numberOfElements, FLOAT_BYTES);
         }
     }
 
@@ -318,36 +329,50 @@ public final class FloatArray extends TornadoNativeArray {
     /**
      * Constructs a {@link FloatArray} that is a device view: no host memory is allocated, and the
      * array stands for a device allocation somebody else owns, bound later with
-     * {@code bindCUDADeviceBuffer}.
+     * {@code bindDeviceBuffer}.
      */
-    private FloatArray(CUDADeviceViewBinding binding) {
+    private FloatArray(DeviceViewBinding binding) {
         this.numberOfElements = binding.capacityElements();
-        this.arrayHeaderSize = (int) TornadoNativeArray.ARRAY_HEADER;
-        this.baseIndex = arrayHeaderSize / FLOAT_BYTES;
         this.segmentByteSize = 0;
         this.segment = null;
-        markAsCUDADeviceView(binding);
+        markAsDeviceView(binding);
     }
 
     /**
      * Creates a device-only view that can address up to {@code capacityElements} elements of
      * foreign device memory. Unlike {@code new FloatArray(n)} this allocates nothing, on the host or
-     * on the device, and the view carries no array header, so element {@code i} is at
-     * {@code address + i * 4}. Bind an address with
-     * {@link uk.ac.manchester.tornado.api.TornadoExecutionPlan#bindCUDADeviceBuffer} before
-     * executing a plan that uses it. Host accessors are not available on a view, and the address
-     * stays the caller's to free. {@link CUDADeviceViewBinding} states the contract in full.
+     * on the device, and element {@code i} is at
+     * {@code i * 4} bytes from the start of the binding. Bind a device buffer with
+     * {@link uk.ac.manchester.tornado.api.TornadoExecutionPlan#bindDeviceBuffer} before
+     * executing a plan that uses it. Host accessors are not available on a view, and the buffer
+     * stays the caller's to free. {@link DeviceViewBinding} states the contract in full.
      *
      * @param capacityElements
      *         the largest number of elements any binding of this view may hold.
      * @return A detached {@link FloatArray} device view.
+     */
+    public static FloatArray deviceView(long capacityElements) {
+        return new FloatArray(new DeviceViewBinding(checkNumElements(capacityElements), FLOAT_BYTES));
+    }
+
+    /**
+     * Creates a device-only view. See {@link #deviceView(long)}.
+     */
+    public static FloatArray deviceView(int capacityElements) {
+        return deviceView((long) capacityElements);
+    }
+
+    /**
+     * Compatibility form of {@link #deviceView(long)} for code written against the CUDA-only API. The
+     * view can only be bound to a CUDA device address; a view for another backend comes from
+     * {@link #deviceView(long)}.
      */
     public static FloatArray cudaDeviceView(long capacityElements) {
         return new FloatArray(new CUDADeviceViewBinding(checkNumElements(capacityElements), FLOAT_BYTES));
     }
 
     /**
-     * Creates a device-only view. See {@link #cudaDeviceView(long)}.
+     * Compatibility form of {@link #deviceView(int)}. See {@link #cudaDeviceView(long)}.
      */
     public static FloatArray cudaDeviceView(int capacityElements) {
         return cudaDeviceView((long) capacityElements);
@@ -360,7 +385,7 @@ public final class FloatArray extends TornadoNativeArray {
 
     @Override
     public long getSizeLong() {
-        return isCUDADeviceView() ? cudaDeviceViewBinding().logicalLength() : numberOfElements;
+        return isDeviceView() ? deviceViewBinding().logicalLength() : numberOfElements;
     }
 
     /**
@@ -370,40 +395,18 @@ public final class FloatArray extends TornadoNativeArray {
      */
     @Override
     public MemorySegment getSegment() {
-        checkNotCUDADeviceView("getSegment()");
-        return segment.getSegment().asSlice(TornadoNativeArray.ARRAY_HEADER);
-    }
-
-    /**
-     * Returns the underlying {@link MemorySegment} of the {@link FloatArray} instance, including the header.
-     *
-     * @return The {@link MemorySegment} associated with the {@link FloatArray} instance.
-     */
-    @Override
-    public MemorySegment getSegmentWithHeader() {
-        checkNotCUDADeviceView("getSegmentWithHeader()");
+        checkNotDeviceView("getSegment()");
         return segment.getSegment();
     }
 
     /**
-     * Returns the total number of bytes that the {@link MemorySegment}, associated with the {@link FloatArray} instance, occupies.
-     *
-     * @return The total number of bytes of the {@link MemorySegment}.
-     */
-    @Override
-    public long getNumBytesOfSegmentWithHeader() {
-        // A device view has no header, so both byte counts are the same: the payload it spans.
-        return isCUDADeviceView() ? getNumBytesOfSegment() : segmentByteSize;
-    }
-
-    /**
-     * Returns the number of bytes of the {@link MemorySegment} that is associated with the {@link FloatArray} instance, excluding the header bytes.
+     * Returns the number of bytes of the {@link MemorySegment} that is associated with the {@link FloatArray} instance.
      *
      * @return The number of bytes of the raw data in the {@link MemorySegment}.
      */
     @Override
     public long getNumBytesOfSegment() {
-        return isCUDADeviceView() ? getSizeLong() * FLOAT_BYTES : segmentByteSize - TornadoNativeArray.ARRAY_HEADER;
+        return isDeviceView() ? getSizeLong() * FLOAT_BYTES : segmentByteSize;
     }
 
     /**
@@ -429,7 +432,7 @@ public final class FloatArray extends TornadoNativeArray {
             throw new IllegalArgumentException("Slice out of bounds");
         }
 
-        long sliceOffsetInBytes = TornadoNativeArray.ARRAY_HEADER + (long) offset * FLOAT_BYTES;
+        long sliceOffsetInBytes = (long) offset * FLOAT_BYTES;
         long sliceByteLength = (long) length * FLOAT_BYTES;
         MemorySegment sliceSegment = segment.getSegment().asSlice(sliceOffsetInBytes, sliceByteLength);
         FloatArray slice = fromSegment(sliceSegment);

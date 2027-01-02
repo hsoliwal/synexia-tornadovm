@@ -32,17 +32,22 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import uk.ac.manchester.tornado.api.exceptions.TornadoBailoutRuntimeException;
 import uk.ac.manchester.tornado.api.exceptions.TornadoDeviceFP64NotSupported;
+import uk.ac.manchester.tornado.api.exceptions.TornadoDeviceDynamicParallelismNotSupported;
 import uk.ac.manchester.tornado.api.exceptions.TornadoDeviceMMANotSupported;
+import uk.ac.manchester.tornado.api.options.TcFlags;
 import uk.ac.manchester.tornado.runtime.domain.DomainTree;
 import uk.ac.manchester.tornado.runtime.domain.IntDomain;
 import uk.ac.manchester.tornado.api.exceptions.TornadoInternalError;
+import uk.ac.manchester.tornado.tc.codegen.FragmentLowering;
+import uk.ac.manchester.tornado.tc.codegen.TileSpellings;
 import uk.ac.manchester.tornado.tc.debug.HtmlReport;
 import uk.ac.manchester.tornado.tc.frontend.Frontend;
 import uk.ac.manchester.tornado.tc.ir.Diagnostic;
 import uk.ac.manchester.tornado.tc.ir.ErrorCodes;
 import uk.ac.manchester.tornado.tc.ir.Loc;
-import uk.ac.manchester.tornado.tc.ir.analysis.KernelFeatures;
+import uk.ac.manchester.tornado.tc.ir.analysis.DivergenceCheck;
 import uk.ac.manchester.tornado.tc.ir.target.TargetCaps;
+import uk.ac.manchester.tornado.tc.opt.FullLoopUnroll;
 import uk.ac.manchester.tornado.tc.runtime.TcCompiler;
 import uk.ac.manchester.tornado.tc.runtime.TcOptions;
 import uk.ac.manchester.tornado.tc.tornado.AtomicSlots;
@@ -54,18 +59,36 @@ import uk.ac.manchester.tornado.tc.tornado.ValueSpecialisation;
  * and records statistics. A kernel TC cannot compile raises the TornadoVM exception for the
  * diagnostic's category.
  *
- * <p>Options: {@code tornado.tc.verbose=true} (one line per kernel), {@code tornado.tc.stats=true}
- * (summary at exit), {@code tornado.tc.memoize=false} (compile every task, even when an earlier one
- * had the same method and facts), {@code tornado.tc.varyingScalars=N} (see {@link #VARYING_SCALARS}),
- * {@code tornado.tc.dynamicShapes=true} (see {@link #DYNAMIC_SHAPES}) and the {@code tornado.tc.*} dump
- * options of {@link TcOptions}.</p>
+ * <p>Options: the {@code tornado.tc.*} flags of {@link TcFlags}, read once and passed to TC as
+ * {@link TcOptions}.</p>
  */
 public final class TcHook {
 
-    private static final boolean VERBOSE = Boolean.getBoolean("tornado.tc.verbose");
-    private static final boolean STATS = Boolean.getBoolean("tornado.tc.stats");
+    static {
+        // before the first compilation loads the fragment helpers, which are built once
+        FragmentLowering.forcePortable(TcFlags.FRAGMENT_PORTABLE.get());
+    }
 
-    private static final boolean MEMOIZE = Boolean.parseBoolean(System.getProperty("tornado.tc.memoize", "true"));
+    private static final boolean VERBOSE = TcFlags.VERBOSE.get();
+    private static final boolean STATS = TcFlags.STATS.get();
+    /** What a barrier or warp operation only some threads reach does: {@code warn}, {@code error} or {@code off}. */
+    private static final String DIVERGENCE = TcFlags.DIVERGENCE.get();
+
+    private static final boolean MEMOIZE = TcFlags.MEMOIZE.get();
+
+    /** The compilation options the flags configure, before a task's own (its id, strict floating point). */
+    private static final TcOptions CONFIGURED = new TcOptions(TcOptions.dumpStages(TcFlags.DUMP.get()), Path.of(TcFlags.DUMP_DIR.get()), //
+            "each".equals(TcFlags.VERIFY.get()), Optional.of(TcFlags.ONLY.get()).filter(only -> !only.isEmpty()), "html".equals(TcFlags.REPORT.get()), //
+            TcFlags.MATH_OPTIMIZATIONS.get(), "?", TcFlags.ENABLE_FMA.get(), TcFlags.NATIVE_HALF.get(), TcFlags.SIGNED_OVERFLOW_UNDEFINED.get()) //
+            .withJavaMath(TcFlags.JAVA_MATH.get());
+
+    static {
+        FullLoopUnroll.unrollTileLoopsFrom(TcFlags.TILE_UNROLL_K_LOOP::get);
+        DivergenceCheck.enabledFrom(() -> !"off".equals(DIVERGENCE));
+        TileSpellings.rangeLoopsFrom(TcFlags.TILE_RANGE_LOOPS::get);
+        TileSpellings.hintsFrom(TcFlags.TILE_HINTS::get);
+        uk.ac.manchester.tornado.tc.tornado.BoundsChecks.enabledFrom(TcFlags.BOUNDS_CHECK::get);
+    }
 
     /**
      * A scalar argument that has taken this many different values across the tasks of one kernel
@@ -74,7 +97,7 @@ public final class TcHook {
      * it, each layer's attention was a kernel of its own. Values a kernel needs as constants (a
      * local array's size) keep it specialised: the generic compilation is refused and not retried.
      */
-    private static final int VARYING_SCALARS = Integer.getInteger("tornado.tc.varyingScalars", 3);
+    private static final int VARYING_SCALARS = TcFlags.VARYING_SCALARS.get();
 
     /**
      * Dynamic shapes, for tasks of a plan with {@code withDynamicShapes()}, or every task when this
@@ -85,7 +108,7 @@ public final class TcHook {
      * whether the kernel, its callees inlined, reads any array length. Off by default: shared code can
      * be slower than code specialised on one size.
      */
-    private static final boolean DYNAMIC_SHAPES = Boolean.getBoolean("tornado.tc.dynamicShapes");
+    private static final boolean DYNAMIC_SHAPES = TcFlags.DYNAMIC_SHAPES.get();
 
     private static final AtomicInteger COMPILED = new AtomicInteger();
     private static final AtomicInteger REUSED = new AtomicInteger();
@@ -233,7 +256,7 @@ public final class TcHook {
 
     /** What a compilation leaves for later tasks (not its stages). */
     private record Compiled(String source, String entryName, long nanos, List<uk.ac.manchester.tornado.tc.tornado.ParallelLoopLowering.Domain> domain, AtomicSlots.Info atomics,
-            KernelFeatures features, String task, boolean taskInSource, boolean readsLengths) {
+            String task, boolean taskInSource, boolean readsLengths, List<Integer> lengthArguments) {
     }
 
     /** Most recent compilations; a model's layers share one entry per kernel. */
@@ -255,8 +278,10 @@ public final class TcHook {
      * A kernel compiled by TC. {@code generic} when its code was shared across tasks: compiled
      * without the array lengths (see dynamic shapes (see {@link #DYNAMIC_SHAPES})) or with scalars as runtime values. Such
      * code can need more registers than the task's own specialisation; see {@link #compileSpecialised}.
+     * {@code lengthArguments}: see {@code AbiLowering.Result#lengthArguments()}.
      */
-    public record Kernel(byte[] source, String entryName, Optional<DomainTree> domain, long nanos, AtomicSlots.Info atomics, KernelFeatures features, boolean generic) {
+    public record Kernel(byte[] source, String entryName, Optional<DomainTree> domain, long nanos, AtomicSlots.Info atomics, boolean generic,
+            List<Integer> lengthArguments) {
     }
 
     private TcHook() {
@@ -307,7 +332,7 @@ public final class TcHook {
         var owner = method.getDeclaringClass();
         var loader = owner.getClassLoader() != null ? owner.getClassLoader() : ClassLoader.getSystemClassLoader();
         var descriptor = MethodType.methodType(method.getReturnType(), method.getParameterTypes()).toMethodDescriptorString();
-        var options = TcOptions.fromSystemProperties().withTask(taskId).withStrictFloatingPoint(strictFloatingPoint);
+        var options = CONFIGURED.withTask(taskId).withStrictFloatingPoint(strictFloatingPoint);
         var key = new Key(method, target, options.withTask("?"), List.copyOf(facts));
         boolean shared = (DYNAMIC_SHAPES || dynamicShapes) && MEMOIZE && !SPECIALISED.contains(new MethodKey(method, target, options.withTask("?")))
                 && !readsLengths(name, owner, loader, descriptor, options, key, taskId);
@@ -363,7 +388,7 @@ public final class TcHook {
         var owner = method.getDeclaringClass();
         var loader = owner.getClassLoader() != null ? owner.getClassLoader() : ClassLoader.getSystemClassLoader();
         var descriptor = MethodType.methodType(method.getReturnType(), method.getParameterTypes()).toMethodDescriptorString();
-        var options = TcOptions.fromSystemProperties().withTask(taskId).withStrictFloatingPoint(strictFloatingPoint);
+        var options = CONFIGURED.withTask(taskId).withStrictFloatingPoint(strictFloatingPoint);
         var result = compileOrReuse(name, owner, loader, descriptor, options, new Key(method, target, options.withTask("?"), List.copyOf(facts)), taskId);
         return result.isEmpty() ? Optional.empty() : kernel(name, result.get(), facts, numThreads, false);
     }
@@ -397,7 +422,8 @@ public final class TcHook {
             return Optional.empty();
         }
         var withBound = source.substring(0, at) + "__global__ void __launch_bounds__(" + maxThreads + ", 1) " + kernel.entryName() + "(" + source.substring(at + entry.length());
-        return Optional.of(new Kernel(withBound.getBytes(StandardCharsets.UTF_8), kernel.entryName(), kernel.domain(), kernel.nanos(), kernel.atomics(), kernel.features(), true));
+        return Optional.of(new Kernel(withBound.getBytes(StandardCharsets.UTF_8), kernel.entryName(), kernel.domain(), kernel.nanos(), kernel.atomics(), true,
+                kernel.lengthArguments()));
     }
 
     /**
@@ -422,7 +448,7 @@ public final class TcHook {
             }
         }
         if (specialise) {
-            SPECIALISED.add(new MethodKey(method, target, TcOptions.fromSystemProperties().withTask("?").withStrictFloatingPoint(strictFloatingPoint)));
+            SPECIALISED.add(new MethodKey(method, target, CONFIGURED.withTask("?").withStrictFloatingPoint(strictFloatingPoint)));
             if (VERBOSE) {
                 System.out.printf("[TC] %s: shared code needs more registers than its specialisation; specialised from now on%n", method.getDeclaringClass().getSimpleName() + "." + method.getName());
             }
@@ -537,14 +563,23 @@ public final class TcHook {
         }
         if (!c.succeeded()) {
             var d = c.diagnostics().isEmpty() ? new Diagnostic("TC-E9003", "compilation failed without a diagnostic", "", Loc.UNKNOWN) : c.diagnostics().get(0);
-            return reject(name, d);
+            return reject(name, d, target);
+        }
+        for (var w : c.diagnostics()) {
+            if (!w.isWarning()) {
+                continue;
+            }
+            if ("error".equals(DIVERGENCE) && w.code().equals(DivergenceCheck.WARNING)) {
+                return reject(name, new Diagnostic(DivergenceCheck.ERROR, w.message(), w.where(), w.loc(), w.line()), target);
+            }
+            System.err.println("[TC] " + name + ": " + w.render().replace("\n", "\n[TC]   "));
         }
         COMPILED.incrementAndGet();
         if (VERBOSE) {
             System.out.printf("[TC] compiled %s in %.2f ms%n", name, c.nanos() / 1e6);
         }
         boolean taskInSource = c.source().contains(uk.ac.manchester.tornado.tc.codegen.CEmitter.DEVICE_LAUNCH_LABEL);
-        return Optional.of(new Compiled(c.source(), c.entryName(), c.nanos(), c.domain(), c.atomics(), c.features(), options.task(), taskInSource, c.readsLengths()));
+        return Optional.of(new Compiled(c.source(), c.entryName(), c.nanos(), c.domain(), c.atomics(), options.task(), taskInSource, c.readsLengths(), c.lengthArguments()));
     }
 
     /** The kernel for one task: the launch domain depends on the task's thread count, not only on the code. */
@@ -566,7 +601,7 @@ public final class TcHook {
             }
             domain = Optional.of(tree);
         }
-        return Optional.of(new Kernel(c.source().getBytes(StandardCharsets.UTF_8), c.entryName(), domain, c.nanos(), c.atomics(), c.features(), generic));
+        return Optional.of(new Kernel(c.source().getBytes(StandardCharsets.UTF_8), c.entryName(), domain, c.nanos(), c.atomics(), generic, c.lengthArguments()));
     }
 
     /** -Dtornado.tc.report=html: every stage of one compilation, refused ones included, in one page. */
@@ -585,9 +620,14 @@ public final class TcHook {
 
     /** TC cannot compile {@code name}: the diagnostic becomes the TornadoVM exception for its category (ErrorCodes). */
     private static <T> Optional<T> reject(String name, Diagnostic d) {
+        return reject(name, d, null);
+    }
+
+    /** As {@link #reject(String, Diagnostic)}, for a compilation for {@code target} (null when unknown). */
+    private static <T> Optional<T> reject(String name, Diagnostic d, TargetCaps target) {
         REFUSED.computeIfAbsent(d.code(), k -> new AtomicInteger()).incrementAndGet();
         var category = ErrorCodes.category(d.code());
-        var e = exception(name, d, category);
+        var e = exception(name, d, category, target);
         if (e instanceof Error error) {
             throw error;
         }
@@ -595,7 +635,7 @@ public final class TcHook {
     }
 
     /** The TornadoVM exception for a diagnostic, the one TornadoVM has always thrown for that kind of kernel. */
-    static Throwable exception(String name, Diagnostic d, ErrorCodes.Category category) {
+    static Throwable exception(String name, Diagnostic d, ErrorCodes.Category category, TargetCaps target) {
         var text = message(name, d);
         if (d.code().equals("TC-E4012")) {
             // A device without fp64 (Metal; OpenCL without cl_khr_fp64).
@@ -604,6 +644,10 @@ public final class TcHook {
         if (d.code().equals("TC-E4017") || d.code().equals("TC-E4018")) {
             // Tensor cores the device (or its NVRTC) lacks: what KernelContext.mma* document.
             return new TornadoDeviceMMANotSupported(text);
+        }
+        if (d.code().equals("TC-E4016") && target != null && target.dialect() == TargetCaps.Dialect.HIP) {
+            // KernelContext.launch on a HIP device: HIP kernels cannot launch kernels. Other targets keep the bailout.
+            return new TornadoDeviceDynamicParallelismNotSupported(text);
         }
         return switch (category) {
             // TornadoInternalError formats its message: pass the text as an argument, not as the format.

@@ -105,21 +105,14 @@ tornado --generate-argfile                # writes $TORNADOVM_HOME/tornado-argfi
 java @$TORNADOVM_HOME/tornado-argfile -cp app.jar com.example.Main
 ```
 
-The argfile has 11 flag lines and is the same on every JDK the SDK supports. For a
+The argfile has 4 flag lines and is the same on every JDK the SDK supports. For a
 `jdk22plus` SDK with OpenCL and CUDA it reads:
 
 ```
 -server
--Djava.library.path=$TORNADOVM_HOME/lib
---module-path .:$TORNADOVM_HOME/share/java/tornado
--Dtornado.load.api.implementation=uk.ac.manchester.tornado.runtime.tasks.TornadoTaskGraph
--Dtornado.load.runtime.implementation=uk.ac.manchester.tornado.runtime.TornadoCoreRuntime
--Dtornado.load.tornado.implementation=uk.ac.manchester.tornado.runtime.common.Tornado
---add-opens java.base/java.lang=tornado.runtime
+--module-path $TORNADOVM_HOME/share/java/tornado
 --enable-native-access=tornado.runtime
---add-opens java.base/java.lang=tornado.drivers.opencl
---add-opens java.base/java.lang=tornado.drivers.cuda
---add-modules jdk.unsupported,java.management,java.logging,jdk.jfr,java.naming,jdk.management,tornado.runtime,tornado.drivers.common,tornado.drivers.opencl,tornado.drivers.cuda,tornado.cublas,...
+--add-modules jdk.unsupported,java.management,java.logging,jdk.jfr,jdk.management,tornado.runtime,tornado.drivers.common,tornado.drivers.opencl,tornado.drivers.cuda,tornado.cublas,...
 ```
 
 The `jdk21` argfile also has `--enable-preview`. No `-XX:+EnableJVMCI`, `--patch-module` or
@@ -132,14 +125,17 @@ things on the default module path get in the way:
   cache refuses non-empty directories on them. `.` also makes the JVM treat any jar in the current
   directory as a module. If you run from a directory holding your application jar, that fails with
   `FindException: Unable to derive module descriptor`.
-- **The SDK's test and example modules.** `share/java/tornado` also holds `tornado-unittests` and
-  `tornado-examples`. `tornado.unittests` provides a `TornadoLibraryProvider`, so service binding
-  resolves it in every application, and with it the incubator module `jdk.incubator.vector` (the
-  `WARNING: Using incubator modules` line). With an incubator module in the boot layer, the JDK does
-  not store the module graph in an AOT cache: saxpy then starts in 558 ms from its cache instead
-  of 455 ms (JDK 25, CUDA).
+- **The SDK's test and example modules, in SDKs up to 8.3.0.** These SDKs keep
+  `tornado-unittests` and `tornado-examples` in `share/java/tornado`. `tornado.unittests` provides
+  a `TornadoLibraryProvider`, so service binding resolves it in every application, and with it the
+  incubator module `jdk.incubator.vector` (the `WARNING: Using incubator modules` line). With an
+  incubator module in the boot layer, the JDK does not store the module graph in an AOT cache:
+  saxpy then starts in 558 ms from its cache instead of 455 ms (JDK 25, CUDA). Later SDKs keep
+  both in `share/java/tornado-misc`, which `tornado` adds to the module path only for commands
+  that name them (`-m tornado.examples/...`, `-m tornado.unittests/...`, `tornado-test`).
 
-Point the argfile at a directory that holds every SDK module except those two:
+On an SDK up to 8.3.0, point the argfile at a directory that holds every SDK module except those
+two:
 
 ```bash
 mkdir -p ~/.tornado-app-modules
@@ -278,8 +274,7 @@ The equivalent manual commands, for a build system:
 ```bash
 J=$TORNADOVM_HOME/share/java/tornado
 MODS=tornado.runtime,tornado.drivers.common,tornado.drivers.opencl,tornado.drivers.cuda
-JVM="--enable-native-access=ALL-UNNAMED,$MODS -p $J --add-modules jdk.unsupported,java.management,jdk.management,$MODS \
-     --add-opens java.base/java.lang=tornado.runtime"
+JVM="--enable-native-access=ALL-UNNAMED,$MODS -p $J --add-modules jdk.unsupported,java.management,jdk.management,$MODS"
 
 # 1. tracing, once per backend (0, 1, ...)
 $GRAALVM_HOME/bin/java -agentlib:native-image-agent=config-merge-dir=app.native-config $JVM \
@@ -289,7 +284,7 @@ $GRAALVM_HOME/bin/java -agentlib:native-image-agent=config-merge-dir=app.native-
 
 # 2. build
 $GRAALVM_HOME/bin/native-image --no-fallback -H:+UnlockExperimentalVMOptions \
-    -H:+ForeignAPISupport -H:+SharedArenaSupport -H:ConfigurationFileDirectories=app.native-config \
+    -H:+ForeignAPISupport -H:ConfigurationFileDirectories=app.native-config \
     $JVM -cp app.jar -o app com.example.Main
 ```
 
